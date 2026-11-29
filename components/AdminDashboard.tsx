@@ -1209,7 +1209,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       v.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       v.role.toLowerCase().includes(searchTerm.toLowerCase())
     )
-    .sort((a, b) => a.name.localeCompare(b.name)); // Sort alphabetically by name
+    // Active volunteers first; non-active ("Inactive" / "On Leave") sink to the
+    // bottom as an archive. Alphabetical by name within each group.
+    .sort((a, b) =>
+      Number(a.availabilityStatus !== 'Active') - Number(b.availabilityStatus !== 'Active') ||
+      a.name.localeCompare(b.name)
+    );
 
   // Availability confirmations for the target month: who explicitly updated or
   // confirmed their availability for the month being scheduled (replaces the
@@ -1386,10 +1391,18 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredVolunteers.map(vol => (
-                    <tr key={vol.id} className="hover:bg-slate-50 transition-colors">
+                    <tr key={vol.id} className={`hover:bg-slate-50 transition-colors ${vol.availabilityStatus !== 'Active' ? 'bg-slate-50 opacity-60' : ''}`}>
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-2">
                           <div className="text-base font-semibold text-slate-900">{vol.name}</div>
+                          {vol.availabilityStatus !== 'Active' && (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-200 text-slate-700 border border-slate-300"
+                              title="Not scheduled and not emailed until set back to Active"
+                            >
+                              {vol.availabilityStatus}
+                            </span>
+                          )}
                           {(() => {
                             const conf = monthConfirmations.get(vol.id);
                             if (!conf) return null;
@@ -1450,19 +1463,30 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             Blocked all of {targetMonthName}
                           </div>
                         )}
-                        {vol.blackoutDates && vol.blackoutDates.length > 0 && (
-                          <div className="text-xs text-red-500 mb-1" title={vol.blackoutDates.join(', ')}>
-                            {vol.blackoutDates.length} blackout dates
-                          </div>
-                        )}
-                        {vol.onlyDates && vol.onlyDates.length > 0 && (
-                          <div className="text-xs text-green-600" title={vol.onlyDates.join(', ')}>
-                            Only: {vol.onlyDates.length} specific dates
-                          </div>
-                        )}
-                        {(!vol.blackoutDates?.length && !vol.onlyDates?.length) && (
-                          <span className="text-xs text-slate-400">None</span>
-                        )}
+                        {(() => {
+                          // Same "from today on" rule as the edit window, so both
+                          // screens always show the same blocked/allowed dates
+                          const todayStr = getTodayStr();
+                          const upcomingBlackouts = (vol.blackoutDates || []).filter(d => d >= todayStr);
+                          const upcomingOnlyDates = (vol.onlyDates || []).filter(d => d >= todayStr);
+                          return (
+                            <>
+                              {upcomingBlackouts.length > 0 && (
+                                <div className="text-xs text-red-500 mb-1" title={upcomingBlackouts.join(', ')}>
+                                  {upcomingBlackouts.length} blackout dates
+                                </div>
+                              )}
+                              {upcomingOnlyDates.length > 0 && (
+                                <div className="text-xs text-green-600" title={upcomingOnlyDates.join(', ')}>
+                                  Only: {upcomingOnlyDates.length} specific dates
+                                </div>
+                              )}
+                              {upcomingBlackouts.length === 0 && upcomingOnlyDates.length === 0 && (
+                                <span className="text-xs text-slate-400">None</span>
+                              )}
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="px-6 py-4 text-right">
                         <div className="flex justify-end gap-2">
@@ -2452,7 +2476,9 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                  <div className="flex-1">
                                    <span className="font-medium text-slate-900 text-sm">{vol.name}</span>
                                    <div className="text-xs text-slate-500">
-                                     {vol.assignedCount}/{vol.capacity} ({Math.round(vol.utilization)}%)
+                                     {vol.capacity > 0
+                                       ? `${vol.assignedCount}/${vol.capacity} (${Math.round(vol.utilization)}%)`
+                                       : `${vol.assignedCount} assigned · no matching shifts this month`}
                                    </div>
                                  </div>
                                </div>
@@ -2496,7 +2522,9 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                        <div className="flex-1">
                                          <span className="font-medium text-slate-900 text-sm">{vol.name}</span>
                                          <div className="text-xs text-slate-500">
-                                           {vol.assignedCount}/{vol.capacity} ({Math.round(vol.utilization)}%)
+                                           {vol.capacity > 0
+                                       ? `${vol.assignedCount}/${vol.capacity} (${Math.round(vol.utilization)}%)`
+                                       : `${vol.assignedCount} assigned · no matching shifts this month`}
                                          </div>
                                        </div>
                                      </div>
@@ -2600,6 +2628,22 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <option value="TWICE_A_MONTH">Twice a Month</option>
                   <option value="ONCE_A_MONTH">Once a Month</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Status</label>
+                <select
+                  value={editingVolunteer.availabilityStatus}
+                  onChange={(e) => setEditingVolunteer({...editingVolunteer, availabilityStatus: e.target.value as Volunteer['availabilityStatus']})}
+                  className="w-full p-2 border border-slate-200 rounded-lg outline-none"
+                >
+                  <option value="Active">Active</option>
+                  <option value="On Leave">On Leave</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+                <p className="text-xs text-slate-500 mt-1">
+                  Only Active volunteers are scheduled and emailed. Others move to the bottom of the list.
+                </p>
               </div>
 
               <div>

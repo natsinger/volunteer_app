@@ -1,15 +1,14 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Calendar, Clock, MapPin, Check, Plus, Trash2, X, RefreshCw, Repeat, Users, User, Phone, Camera, Upload, CalendarCheck, AlertTriangle, Pencil } from 'lucide-react';
-import { Volunteer, Shift, ShiftAssignment, ShiftSwitchRequest, SavedSchedule, SavedScheduleAssignment, Event, EventAttendance } from '../types';
-import { getVolunteerAssignments, getVolunteerSwitchRequests, createSwitchRequest, acceptSwitchRequest, cancelSwitchRequest, removeVolunteerFromShift, addVolunteerToShift, getShiftAssignments } from '../services/shiftAssignmentService';
+import { Calendar, Clock, MapPin, Check, Plus, Trash2, X, RefreshCw, Users, User, Phone, Camera, Upload, CalendarCheck, AlertTriangle, Pencil } from 'lucide-react';
+import { Volunteer, Shift, ShiftAssignment, SavedSchedule, SavedScheduleAssignment, Event, EventAttendance } from '../types';
+import { getVolunteerAssignments, getShiftAssignments } from '../services/shiftAssignmentService';
 import { loadPublishedSchedules, loadScheduleAssignments } from '../services/scheduleHistoryService';
 import { loadPublishedEvents, getEventAttendances, toggleEventAttendance } from '../services/eventService';
 import { supabase } from '../lib/supabase';
 import { mapVolunteerFromDB, mapShiftFromDB } from '../lib/mappers';
 import { uploadAvatar, compressImage } from '../lib/avatarUtils';
 import { generateGoogleCalendarUrl, openGoogleCalendarForShift } from '../lib/googleCalendar';
-import { formatDateDDMMYYYY, formatMonthYear, getFirstOfNextMonthStr } from '../lib/dateUtils';
-import { canVolunteerWorkShift } from '../services/geminiService';
+import { formatDateDDMMYYYY, formatMonthYear, getFirstOfNextMonthStr, getTodayStr } from '../lib/dateUtils';
 import { isOpeningShift } from '../lib/availabilityUtils';
 import { getSchedulingTargetMonth, getMyConfirmation, confirmAvailability } from '../services/availabilityConfirmationService';
 import { SCHEDULE_CUTOFF_DAYS_BEFORE_MONTH_END } from '../constants';
@@ -173,14 +172,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
   // Minimum selectable date for date pickers: volunteers plan the upcoming month
   const getDefaultMinDate = () => getFirstOfNextMonthStr();
 
-  // Switch request state
-  const [switchRequests, setSwitchRequests] = useState<ShiftSwitchRequest[]>([]);
-  const [showSwitchModal, setShowSwitchModal] = useState(false);
-  const [switchRequestShift, setSwitchRequestShift] = useState<Shift | null>(null);
-  const [selectedShiftIds, setSelectedShiftIds] = useState<string[]>([]);
-  const [switchMessage, setSwitchMessage] = useState('');
-  const [isSubmittingSwitchRequest, setIsSubmittingSwitchRequest] = useState(false);
-
   // Coworkers viewing state
   const [showCoworkersModal, setShowCoworkersModal] = useState(false);
   const [coworkersShift, setCoworkersShift] = useState<Shift | null>(null);
@@ -209,10 +200,9 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
   const [eventAttendances, setEventAttendances] = useState<EventAttendance[]>([]);
   const [isTogglingAttendance, setIsTogglingAttendance] = useState(false);
 
-  // Load volunteer's assignments and switch requests from database
+  // Load volunteer's assignments from database
   useEffect(() => {
     loadMyAssignments();
-    loadSwitchRequests();
   }, [currentUser.id]);
 
   const loadMyAssignments = async () => {
@@ -287,15 +277,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
       setShiftCoworkers(coworkersByShift);
     } catch (error) {
       console.error('Error loading all coworkers:', error);
-    }
-  };
-
-  const loadSwitchRequests = async () => {
-    try {
-      const requests = await getVolunteerSwitchRequests(currentUser.id);
-      setSwitchRequests(requests);
-    } catch (error) {
-      console.error('Error loading switch requests:', error);
     }
   };
 
@@ -529,152 +510,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
     }
   };
 
-  const handleOpenSwitchModal = async (shift: Shift) => {
-    // Refresh assignments to ensure we have latest data before showing available shifts
-    await loadMyAssignments();
-    setSwitchRequestShift(shift);
-    setSelectedShiftIds([]);
-    setSwitchMessage('');
-    setShowSwitchModal(true);
-  };
-
-  const toggleShiftSelection = (shiftId: string) => {
-    setSelectedShiftIds(prev => {
-      if (prev.includes(shiftId)) {
-        return prev.filter(id => id !== shiftId);
-      } else {
-        return [...prev, shiftId];
-      }
-    });
-  };
-
-  const handleSubmitSwitchRequest = async () => {
-    if (!switchRequestShift) return;
-
-    setIsSubmittingSwitchRequest(true);
-    try {
-      // Pre-check: refresh assignments and verify selected shifts aren't already assigned
-      if (selectedShiftIds.length > 0) {
-        const freshAssignments = await getVolunteerAssignments(currentUser.id);
-        const assignedShiftIds = new Set(freshAssignments.map(a => a.shiftId));
-        const alreadyAssigned = selectedShiftIds.filter(id => assignedShiftIds.has(id));
-        if (alreadyAssigned.length > 0) {
-          alert(`You are already assigned to ${alreadyAssigned.length} of the selected shift(s). Please refresh and try again.`);
-          await loadMyAssignments(); // Refresh UI state
-          setIsSubmittingSwitchRequest(false);
-          return;
-        }
-      }
-
-      // Remove from current shift
-      const removeResult = await removeVolunteerFromShift(switchRequestShift.id, currentUser.id);
-      if (!removeResult.success) {
-        alert(`Failed to remove from current shift: ${removeResult.error}`);
-        setIsSubmittingSwitchRequest(false);
-        return;
-      }
-
-      // Add to selected shifts (if any)
-      if (selectedShiftIds.length > 0) {
-        const addResults = await Promise.all(
-          selectedShiftIds.map(shiftId => addVolunteerToShift(shiftId, currentUser.id))
-        );
-
-        // Check if any additions failed
-        const failedAdds = addResults.filter(result => !result.success);
-        if (failedAdds.length > 0) {
-          // Rollback: add back to original shift
-          await addVolunteerToShift(switchRequestShift.id, currentUser.id);
-          const errorDetails = failedAdds.map(r => r.error).filter(Boolean).join('; ');
-          alert(`Failed to assign to ${failedAdds.length} shift(s). Switch cancelled.\n\nError: ${errorDetails || 'Unknown error'}`);
-          setIsSubmittingSwitchRequest(false);
-          return;
-        }
-      }
-
-      // Log the switch in shift_switch_requests for admin tracking
-      const logMessage = selectedShiftIds.length > 0
-        ? `Switched from shift and took ${selectedShiftIds.length} replacement shift(s). Replacement shift IDs: ${selectedShiftIds.join(', ')}`
-        : 'Dropped this shift';
-
-      await createSwitchRequest(
-        switchRequestShift.id,
-        currentUser.id,
-        null,
-        `${logMessage}${switchMessage ? '. Note: ' + switchMessage : ''}`
-      );
-
-      const successMsg = selectedShiftIds.length > 0
-        ? `Successfully switched to ${selectedShiftIds.length} ${selectedShiftIds.length === 1 ? 'shift' : 'shifts'}!`
-        : 'Successfully dropped the shift!';
-
-      alert(successMsg);
-      setShowSwitchModal(false);
-      loadMyAssignments();
-      loadSwitchRequests();
-
-    } catch (error) {
-      console.error('Error switching shift:', error);
-      alert('An error occurred while switching your shift');
-    } finally {
-      setIsSubmittingSwitchRequest(false);
-    }
-  };
-
-  const handleAcceptSwitchRequest = async (requestId: string) => {
-    if (!confirm('Accept this shift switch? You will be assigned to this shift.')) {
-      return;
-    }
-
-    try {
-      const result = await acceptSwitchRequest(requestId, currentUser.id);
-
-      if (result.success) {
-        alert('Switch accepted! You have been assigned to the shift.');
-        loadMyAssignments();
-        loadSwitchRequests();
-      } else {
-        alert(`Failed to accept switch: ${result.error}`);
-      }
-    } catch (error) {
-      console.error('Error accepting switch request:', error);
-      alert('An error occurred while accepting the switch');
-    }
-  };
-
-  const handleCancelSwitchRequest = async (requestId: string) => {
-    if (!confirm('Cancel this switch request?')) {
-      return;
-    }
-
-    try {
-      const result = await cancelSwitchRequest(requestId);
-
-      if (result.success) {
-        alert('Switch request cancelled');
-        loadSwitchRequests();
-      } else {
-        alert(`Failed to cancel request: ${result.error}`);
-      }
-    } catch (error) {
-      console.error('Error cancelling switch request:', error);
-      alert('An error occurred while cancelling the request');
-    }
-  };
-
-  // Filter shifts for the upcoming month (Today -> +30 days)
-  const isShiftUpcoming = (dateStr: string) => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const endDate = new Date(today);
-    endDate.setDate(today.getDate() + 30);
-
-    const shiftDate = new Date(dateStr);
-
-    return shiftDate >= today && shiftDate <= endDate;
-  };
-
   // Check if a shift is in the future (not past)
   const isShiftFuture = (dateStr: string) => {
     const today = new Date();
@@ -703,12 +538,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
   console.log('[VolunteerDashboard] Filtered my shifts:', myShifts.length, 'shifts');
   console.log('[VolunteerDashboard] My shifts from shift_assignments (My Shifts tab):');
   myShifts.forEach(s => console.log(`  - ${s.date}: ${s.title} (${s.startTime} - ${s.endTime})`));
-
-  // Use the shared eligibility check from geminiService — handles Friday
-  // opening/closing and Tuesday morning/evening via shift.shiftSlot, and
-  // stays in sync with the scheduling algorithm. Keeping a local copy was
-  // the source of the previous Friday-opening/closing bug.
-  const canWorkShift = (shift: Shift): boolean => canVolunteerWorkShift(currentUser, shift);
 
   // --- Option A: location styling + placement summary (derived, no new data) ---
   const LOCATION_META = {
@@ -769,22 +598,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
       sessionStorage.setItem(availabilityPromptDismissKey, '1');
     } catch { /* ignore */ }
   };
-
-  // Show open shifts that the volunteer could potentially work
-  const openShifts = shifts
-    .filter(s => s.status === 'Open' && isShiftUpcoming(s.date) && !myShiftIds.has(s.id))
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(0, 5); // Limit to 5 open shifts
-
-  // Get available shifts for switching (open shifts the volunteer can work)
-  const availableShiftsForSwitch = shifts
-    .filter(s =>
-      s.status === 'Open' &&
-      isShiftUpcoming(s.date) &&
-      !myShiftIds.has(s.id) &&
-      canWorkShift(s)
-    )
-    .sort((a, b) => a.date.localeCompare(b.date));
 
   const handleAvatarUpload = async (file: File) => {
     setIsUploadingAvatar(true);
@@ -884,12 +697,12 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
   };
 
   const handleSave = async () => {
-    // Strip past-month dates before saving
-    const currentMonthStart = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`;
+    // Strip past dates before saving (same from-today rule the admin screens use)
+    const todayStr = getTodayStr();
     const cleanedForm = {
       ...editForm,
-      blackoutDates: editForm.blackoutDates.filter(d => d >= currentMonthStart),
-      onlyDates: editForm.onlyDates.filter(d => d >= currentMonthStart),
+      blackoutDates: editForm.blackoutDates.filter(d => d >= todayStr),
+      onlyDates: editForm.onlyDates.filter(d => d >= todayStr),
     };
     console.log('[VolunteerDashboard] Saving changes...', cleanedForm);
     setIsSaving(true);
@@ -1282,11 +1095,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
             ) : (
               <div className="space-y-3 sm:space-y-4">
                 {myShifts.map(shift => {
-                  // Check if there's already a pending switch request for this shift
-                  const existingRequest = switchRequests.find(
-                    r => r.shiftId === shift.id && r.requestingVolunteerId === currentUser.id && r.status === 'pending'
-                  );
-
                   const shiftTeam = shiftCoworkers[shift.id] || [];
                   const otherVolunteers = shiftTeam.filter(v => v.id !== currentUser.id);
 
@@ -1336,15 +1144,9 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
                           )}
                         </div>
                         <div className="flex flex-row sm:flex-col gap-2 items-start sm:items-end">
-                          {existingRequest ? (
-                            <span className="inline-block px-3 py-1 bg-amber-50 text-amber-700 text-xs font-semibold rounded-full whitespace-nowrap">
-                              SWITCH PENDING
-                            </span>
-                          ) : (
-                            <span className="inline-block px-3 py-1 bg-indigo-50 text-indigo-700 text-xs font-semibold rounded-full whitespace-nowrap">
-                              CONFIRMED
-                            </span>
-                          )}
+                          <span className="inline-block px-3 py-1 bg-indigo-50 text-indigo-700 text-xs font-semibold rounded-full whitespace-nowrap">
+                            CONFIRMED
+                          </span>
                           <div className="flex flex-row gap-2">
                             <button
                               onClick={() => handleAddShiftToCalendar(shift)}
@@ -1361,19 +1163,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
                             >
                               <Users size={14} />
                               <span className="hidden sm:inline">View Team</span>
-                            </button>
-                            <button
-                              onClick={() => handleOpenSwitchModal(shift)}
-                              disabled={!!existingRequest}
-                              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm rounded-lg transition-colors whitespace-nowrap ${
-                                existingRequest
-                                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                              }`}
-                              title={existingRequest ? 'Switch request already pending' : 'Switch to a different shift'}
-                            >
-                              <Repeat size={14} />
-                              <span className="hidden sm:inline">{existingRequest ? 'Pending' : 'Switch'}</span>
                             </button>
                           </div>
                         </div>
@@ -1437,69 +1226,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
 
         </div>
 
-        {/* Pending Switch Requests Section */}
-        {switchRequests.length > 0 && (
-          <div className="mt-8">
-            <h2 className="text-xl font-bold text-slate-900 mb-4 flex items-center gap-2">
-              <Repeat className="text-emerald-600" /> Shift Switch Requests
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {switchRequests.map(request => {
-                const shift = shifts.find(s => s.id === request.shiftId);
-                if (!shift) return null;
-
-                const isMyRequest = request.requestingVolunteerId === currentUser.id;
-                const isTargetingMe = request.targetVolunteerId === currentUser.id;
-
-                return (
-                  <div key={request.id} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-                    <div className="flex items-start justify-between mb-3">
-                      <div>
-                        <h4 className="font-semibold text-slate-900">{shift.title}</h4>
-                        <p className="text-sm text-slate-500 mt-1">{formatDateDDMMYYYY(shift.date)} • {shift.startTime} - {shift.endTime}</p>
-                        {shift.location && <p className="text-xs text-slate-400 mt-1">{shift.location}</p>}
-                      </div>
-                      <span className="bg-amber-50 text-amber-700 text-xs px-2 py-1 rounded-full font-medium">
-                        {request.status.toUpperCase()}
-                      </span>
-                    </div>
-
-                    {request.message && (
-                      <div className="bg-slate-50 p-3 rounded-lg mb-3">
-                        <p className="text-sm text-slate-600 italic">"{request.message}"</p>
-                      </div>
-                    )}
-
-                    <div className="flex gap-2 mt-3">
-                      {isMyRequest ? (
-                        <>
-                          <span className="text-xs text-slate-500 flex-1">You requested this switch</span>
-                          <button
-                            onClick={() => handleCancelSwitchRequest(request.id)}
-                            className="text-xs text-red-600 hover:bg-red-50 px-3 py-1 rounded-lg transition-colors"
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <span className="text-xs text-slate-500 flex-1">Available to take</span>
-                          <button
-                            onClick={() => handleAcceptSwitchRequest(request.id)}
-                            className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1"
-                          >
-                            <Check size={12} />
-                            Accept Switch
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
           </>
         )}
 
@@ -1972,7 +1698,7 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
               
               <div className="flex flex-wrap gap-2">
                 {editForm.blackoutDates
-                  .filter(d => d >= `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`)
+                  .filter(d => d >= getTodayStr())
                   .map(date => (
                   <span key={date} className="inline-flex items-center gap-1 px-2 py-1 bg-red-50 text-red-700 rounded-md text-sm">
                     {date}
@@ -1981,7 +1707,7 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
                     </button>
                   </span>
                 ))}
-                {editForm.blackoutDates.filter(d => d >= `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`).length === 0 && (
+                {editForm.blackoutDates.filter(d => d >= getTodayStr()).length === 0 && (
                   <span className="text-slate-400 text-sm italic">No dates marked unavailable</span>
                 )}
               </div>
@@ -2037,7 +1763,7 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
 
               <div className="flex flex-wrap gap-2">
                 {editForm.onlyDates
-                  .filter(d => d >= `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`)
+                  .filter(d => d >= getTodayStr())
                   .map(date => (
                   <span key={date} className="inline-flex items-center gap-1 px-2 py-1 bg-emerald-50 text-emerald-700 rounded-md text-sm">
                     {date}
@@ -2046,7 +1772,7 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
                     </button>
                   </span>
                 ))}
-                {editForm.onlyDates.filter(d => d >= `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`).length === 0 && (
+                {editForm.onlyDates.filter(d => d >= getTodayStr()).length === 0 && (
                   <span className="text-slate-400 text-sm italic">Available on all preferred days (no restrictions)</span>
                 )}
               </div>
@@ -2129,124 +1855,6 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
               </div>
             </div>
           )}
-        </div>
-      )}
-
-      {/* Switch Request Modal */}
-      {showSwitchModal && switchRequestShift && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full p-4 sm:p-6 relative animate-fade-in max-h-[calc(100vh-1rem)] sm:max-h-[calc(100vh-2rem)] overflow-y-auto">
-            <button
-              onClick={() => setShowSwitchModal(false)}
-              className="absolute top-3 right-3 sm:top-4 sm:right-4 text-slate-400 hover:text-slate-600"
-            >
-              <X size={20} />
-            </button>
-
-            <h2 className="text-lg sm:text-xl font-bold text-slate-900 mb-4 sm:mb-6 flex items-center gap-2 pr-8">
-              <Repeat className="text-emerald-600 flex-shrink-0" />
-              <span className="line-clamp-2">Switch to Different Shifts</span>
-            </h2>
-
-            {/* Shift Details */}
-            <div className="bg-indigo-50 p-3 sm:p-4 rounded-lg mb-4 sm:mb-6">
-              <p className="text-xs sm:text-sm text-slate-600 mb-2">You want to switch from:</p>
-              <h3 className="font-bold text-base sm:text-lg text-slate-900">{switchRequestShift.title}</h3>
-              <div className="flex flex-wrap items-center gap-2 sm:gap-4 mt-2 text-slate-600">
-                <span className="flex items-center gap-1.5 text-xs sm:text-sm"><Calendar size={14}/> {formatDateDDMMYYYY(switchRequestShift.date)}</span>
-                <span className="flex items-center gap-1.5 text-xs sm:text-sm"><Clock size={14}/> {switchRequestShift.startTime} - {switchRequestShift.endTime}</span>
-                {switchRequestShift.location && <span className="flex items-center gap-1.5 text-xs sm:text-sm"><MapPin size={14}/> {switchRequestShift.location}</span>}
-              </div>
-            </div>
-
-            {/* Select Shifts to Switch To */}
-            <div className="mb-4 sm:mb-6">
-              <div className="flex items-center justify-between mb-2">
-                <label className="block text-sm font-medium text-slate-700">
-                  Select replacement shifts (optional)
-                </label>
-                {selectedShiftIds.length > 0 && (
-                  <span className="text-xs bg-emerald-100 text-emerald-700 px-2 py-1 rounded-full font-medium">
-                    {selectedShiftIds.length} selected
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 mb-3">
-                You can select one or more replacement shifts, or submit without selecting any to simply drop this shift.
-              </p>
-
-              {availableShiftsForSwitch.length === 0 ? (
-                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 sm:p-4 text-xs sm:text-sm text-amber-900">
-                  <p className="font-medium mb-1">No replacement shifts available</p>
-                  <p>There are currently no open shifts that match your location, day, and date preferences. You can still submit to drop this shift without selecting a replacement.</p>
-                </div>
-              ) : (
-                <div className="max-h-[35vh] sm:max-h-[45vh] md:max-h-[50vh] overflow-y-auto border border-slate-200 rounded-lg">
-                  {availableShiftsForSwitch.map((shift) => {
-                    const isSelected = selectedShiftIds.includes(shift.id);
-                    return (
-                      <label
-                        key={shift.id}
-                        className={`flex items-start gap-3 p-3 sm:p-4 border-b border-slate-100 last:border-b-0 hover:bg-slate-50 cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-emerald-50 border-l-4 border-l-emerald-500'
-                            : 'border-l-4 border-l-transparent'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => toggleShiftSelection(shift.id)}
-                          className="mt-1 w-4 h-4 text-emerald-600 border-slate-300 rounded focus:ring-emerald-500 flex-shrink-0"
-                        />
-                        <div className="flex-1 min-w-0">
-                          <h4 className="font-semibold text-sm sm:text-base text-slate-900">{shift.title}</h4>
-                          <div className="flex flex-wrap items-center gap-2 sm:gap-3 mt-1 text-xs sm:text-sm text-slate-600">
-                            <span className="flex items-center gap-1">
-                              <Calendar size={12}/> {formatDateDDMMYYYY(shift.date)}
-                            </span>
-                            <span className="flex items-center gap-1">
-                              <Clock size={12}/> {shift.startTime} - {shift.endTime}
-                            </span>
-                            {shift.location && (
-                              <span className="flex items-center gap-1">
-                                <MapPin size={12}/> {shift.location}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Info Note */}
-            <div className="bg-blue-50 p-3 sm:p-4 rounded-lg mb-4 sm:mb-6 border border-blue-100">
-              <p className="text-xs sm:text-sm text-blue-900">
-                <strong>How it works:</strong> You will be immediately removed from your current shift and assigned to all selected shifts. This change takes effect right away.
-              </p>
-            </div>
-
-            {/* Actions */}
-            <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
-              <button
-                onClick={() => setShowSwitchModal(false)}
-                className="w-full sm:flex-1 px-4 py-2.5 sm:py-2 border border-slate-200 text-slate-700 rounded-lg font-medium hover:bg-slate-50 transition-colors text-sm sm:text-base"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleSubmitSwitchRequest}
-                disabled={isSubmittingSwitchRequest}
-                className="w-full sm:flex-1 px-4 py-2.5 sm:py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base"
-              >
-                <Repeat size={16} />
-                {isSubmittingSwitchRequest ? 'Switching...' : selectedShiftIds.length > 0 ? `Switch to ${selectedShiftIds.length} Shift${selectedShiftIds.length !== 1 ? 's' : ''}` : 'Drop Shift'}
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
