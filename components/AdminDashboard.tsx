@@ -1209,7 +1209,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       v.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       v.role.toLowerCase().includes(searchTerm.toLowerCase())
     )
-    .sort((a, b) => a.name.localeCompare(b.name)); // Sort alphabetically by name
+    // Active volunteers first; non-active ("Inactive" / "On Leave") sink to the
+    // bottom as an archive. Alphabetical by name within each group.
+    .sort((a, b) =>
+      Number(a.availabilityStatus !== 'Active') - Number(b.availabilityStatus !== 'Active') ||
+      a.name.localeCompare(b.name)
+    );
 
   // Availability confirmations for the target month: who explicitly updated or
   // confirmed their availability for the month being scheduled (replaces the
@@ -1386,10 +1391,18 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredVolunteers.map(vol => (
-                    <tr key={vol.id} className="hover:bg-slate-50 transition-colors">
+                    <tr key={vol.id} className={`hover:bg-slate-50 transition-colors ${vol.availabilityStatus !== 'Active' ? 'bg-slate-50 opacity-60' : ''}`}>
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-2">
                           <div className="text-base font-semibold text-slate-900">{vol.name}</div>
+                          {vol.availabilityStatus !== 'Active' && (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-200 text-slate-700 border border-slate-300"
+                              title="Not scheduled and not emailed until set back to Active"
+                            >
+                              {vol.availabilityStatus}
+                            </span>
+                          )}
                           {(() => {
                             const conf = monthConfirmations.get(vol.id);
                             if (!conf) return null;
@@ -2615,6 +2628,22 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <option value="TWICE_A_MONTH">Twice a Month</option>
                   <option value="ONCE_A_MONTH">Once a Month</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Status</label>
+                <select
+                  value={editingVolunteer.availabilityStatus}
+                  onChange={(e) => setEditingVolunteer({...editingVolunteer, availabilityStatus: e.target.value as Volunteer['availabilityStatus']})}
+                  className="w-full p-2 border border-slate-200 rounded-lg outline-none"
+                >
+                  <option value="Active">Active</option>
+                  <option value="On Leave">On Leave</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+                <p className="text-xs text-slate-500 mt-1">
+                  Only Active volunteers are scheduled and emailed. Others move to the bottom of the list.
+                </p>
               </div>
 
               <div>
