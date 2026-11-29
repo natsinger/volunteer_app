@@ -3,6 +3,7 @@ import { CheckCircle, User, Mail, Phone } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { mapVolunteerFromDB } from '../lib/mappers';
+import { normalizeIsraeliPhone } from '../lib/phoneUtils';
 import { Volunteer } from '../types';
 
 interface VolunteerWelcomeProps {
@@ -90,6 +91,14 @@ const VolunteerWelcome: React.FC<VolunteerWelcomeProps> = ({ onComplete }) => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+
+    // Reject anything that is not a dialable Israeli number before saving
+    const normalizedPhone = normalizeIsraeliPhone(phone);
+    if (!normalizedPhone) {
+      setError('מספר הטלפון אינו תקין. יש להזין מספר ישראלי מלא, לדוגמה 050-1234567.');
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -104,7 +113,7 @@ const VolunteerWelcome: React.FC<VolunteerWelcomeProps> = ({ onComplete }) => {
           .update({
             name,
             email,
-            phone,
+            phone: normalizedPhone,
             updated_at: new Date().toISOString()
           })
           .eq('id', existingVolunteer.id)
@@ -237,7 +246,7 @@ const VolunteerWelcome: React.FC<VolunteerWelcomeProps> = ({ onComplete }) => {
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
-                placeholder="(555) 123-4567"
+                placeholder="050-1234567"
                 required
                 disabled={loading}
               />
