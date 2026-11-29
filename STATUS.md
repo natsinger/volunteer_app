@@ -24,6 +24,14 @@ _Last updated: 2026-11-29_
 
 ## Recent Changes
 
+### 2026-11-29 — publish blocked by a deleted volunteer (branch `fix/publish-with-deleted-volunteer`)
+
+- Symptom: "Apply to Database" failed with "Cannot assign shifts to 1 invalid volunteer(s)" for December 2026. Likely the same cause as the feedback doc's "Apply to Database doesn't work".
+- Cause: the saved December draft held one assignment for a volunteer deleted after the schedule was generated. `applyScheduleAssignments` rejects the whole batch when any volunteer ID is missing, and refreshing does not help because the draft is restored with the stale ID.
+- Fix: `handleApplyAssignments` in `components/AdminDashboard.tsx` now detects assignments for volunteers that no longer exist, asks the admin to remove them, and publishes the rest.
+- Verified: build passes. Not click-tested (needs a real admin login).
+- PRs 70/71 are merged into `master`; the branch notes under Current State are historical.
+
 ### 2026-11-29 — feedback doc, small fixes (branch `fix/feedback-doc-small-fixes`)
 
 Source: manager's feedback doc "מערכת לו"ז תחזוקה".

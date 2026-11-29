@@ -849,6 +849,25 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
+    // A draft can outlive a volunteer: if someone was deleted after the schedule
+    // was generated or saved, their assignments would make the whole publish fail.
+    // Drop those assignments (with the admin's consent) instead of blocking.
+    const knownVolunteerIds = new Set(volunteers.map(v => v.id));
+    const assignmentsToApply = generatedAssignments.filter(a => knownVolunteerIds.has(a.volunteerId));
+    const orphanedCount = generatedAssignments.length - assignmentsToApply.length;
+
+    if (orphanedCount > 0) {
+      if (!confirm(`${orphanedCount} assignment(s) in this schedule belong to a volunteer who has since been deleted.\n\nRemove them and continue? The affected shift(s) will have an open spot you can fill afterwards.`)) {
+        return;
+      }
+      setGeneratedAssignments(assignmentsToApply);
+    }
+
+    if (assignmentsToApply.length === 0) {
+      alert('No assignments to apply');
+      return;
+    }
+
     setIsApplyingAssignments(true);
     try {
       // Step 1: Unpublish any previous schedules for this month
@@ -867,7 +886,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       // Step 2: Get ALL shift IDs that will be affected (from both displayed shifts and assignments)
       const displayedShiftIds = new Set(displayedShifts.map(s => s.id));
-      const assignmentShiftIds = new Set(generatedAssignments.map(a => a.shiftId));
+      const assignmentShiftIds = new Set(assignmentsToApply.map(a => a.shiftId));
       const allShiftIds = [...new Set([...displayedShiftIds, ...assignmentShiftIds])];
 
       console.log('[AdminDashboard] Applying assignments');
@@ -887,7 +906,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       console.log('[AdminDashboard] Cleared', clearResult.deletedCount, 'existing assignments');
 
       // Step 4: Apply the new assignments
-      const result = await applyScheduleAssignments(generatedAssignments);
+      const result = await applyScheduleAssignments(assignmentsToApply);
 
       if (!result.success) {
         alert(`Failed to apply assignments: ${result.error}`);
@@ -911,7 +930,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
         scheduleName,
         targetMonth,
         targetYear,
-        generatedAssignments,
+        assignmentsToApply,
         'Automatically created when Apply to Database was clicked',
         true // is_published = true
       );
@@ -919,10 +938,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (!saveResult.success) {
         console.error('[AdminDashboard] Failed to auto-save schedule:', saveResult.error);
         // Don't fail the whole operation - assignments are already applied
-        alert(`Assignments applied successfully!\n\nCleared ${clearResult.deletedCount || 0} old assignment(s)\nApplied ${generatedAssignments.length} new assignment(s)\n\nWarning: Failed to save schedule to history: ${saveResult.error}\n\nVolunteers can now see their shifts.`);
+        alert(`Assignments applied successfully!\n\nCleared ${clearResult.deletedCount || 0} old assignment(s)\nApplied ${assignmentsToApply.length} new assignment(s)\n\nWarning: Failed to save schedule to history: ${saveResult.error}\n\nVolunteers can now see their shifts.`);
       } else {
         console.log('[AdminDashboard] Schedule auto-saved with ID:', saveResult.scheduleId);
-        alert(`Assignments applied successfully!\n\nCleared ${clearResult.deletedCount || 0} old assignment(s)\nApplied ${generatedAssignments.length} new assignment(s)\nSchedule saved as: "${scheduleName}"\n\nVolunteers can now see their shifts and the schedule in their Monthly Schedule tab.`);
+        alert(`Assignments applied successfully!\n\nCleared ${clearResult.deletedCount || 0} old assignment(s)\nApplied ${assignmentsToApply.length} new assignment(s)\nSchedule saved as: "${scheduleName}"\n\nVolunteers can now see their shifts and the schedule in their Monthly Schedule tab.`);
         // Reload schedule history to show the new schedule
         loadScheduleHistory();
       }
