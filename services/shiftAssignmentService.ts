@@ -231,40 +231,6 @@ export const removeVolunteerFromShift = async (
 };
 
 /**
- * Create a shift switch request
- */
-export const createSwitchRequest = async (
-  shiftId: string,
-  requestingVolunteerId: string,
-  targetVolunteerId: string | null,
-  message: string | null
-): Promise<{ success: boolean; error?: string; requestId?: string }> => {
-  try {
-    const { data, error } = await supabase
-      .from('shift_switch_requests')
-      .insert({
-        shift_id: shiftId,
-        requesting_volunteer_id: requestingVolunteerId,
-        target_volunteer_id: targetVolunteerId,
-        message: message,
-        status: 'pending'
-      })
-      .select()
-      .single();
-
-    if (error) {
-      console.error('Error creating switch request:', error);
-      return { success: false, error: error.message };
-    }
-
-    return { success: true, requestId: data.id };
-  } catch (err) {
-    console.error('Exception creating switch request:', err);
-    return { success: false, error: String(err) };
-  }
-};
-
-/**
  * Auto-cancel expired switch requests (where shift date has passed)
  */
 const cleanupExpiredRequests = async (): Promise<void> => {
@@ -363,89 +329,6 @@ export const getAllSwitchRequests = async (): Promise<ShiftSwitchRequest[]> => {
 };
 
 /**
- * Get switch requests for a specific volunteer
- * Automatically cleans up expired requests before returning
- */
-export const getVolunteerSwitchRequests = async (
-  volunteerId: string
-): Promise<ShiftSwitchRequest[]> => {
-  try {
-    // Clean up expired requests first
-    await cleanupExpiredRequests();
-
-    const { data, error } = await supabase
-      .from('shift_switch_requests')
-      .select('*')
-      .or(`requesting_volunteer_id.eq.${volunteerId},target_volunteer_id.eq.${volunteerId}`)
-      .eq('status', 'pending')
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      console.error('Error fetching volunteer switch requests:', error);
-      return [];
-    }
-
-    return (data || []).map(mapShiftSwitchRequestFromDB);
-  } catch (err) {
-    console.error('Exception fetching volunteer switch requests:', err);
-    return [];
-  }
-};
-
-/**
- * Accept a switch request (admin or target volunteer)
- * This removes the requesting volunteer and adds the target volunteer
- */
-export const acceptSwitchRequest = async (
-  requestId: string,
-  resolvedBy: string
-): Promise<{ success: boolean; error?: string }> => {
-  try {
-    // Get the request details
-    const { data: request, error: fetchError } = await supabase
-      .from('shift_switch_requests')
-      .select('*')
-      .eq('id', requestId)
-      .single();
-
-    if (fetchError || !request) {
-      return { success: false, error: 'Request not found' };
-    }
-
-    // Update the request status
-    const { error: updateError } = await supabase
-      .from('shift_switch_requests')
-      .update({
-        status: 'accepted',
-        resolved_at: new Date().toISOString(),
-        resolved_by: resolvedBy
-      })
-      .eq('id', requestId);
-
-    if (updateError) {
-      return { success: false, error: updateError.message };
-    }
-
-    // If there's a target volunteer, perform the switch
-    if (request.target_volunteer_id) {
-      // Remove requesting volunteer
-      await removeVolunteerFromShift(request.shift_id, request.requesting_volunteer_id);
-
-      // Add target volunteer
-      await addVolunteerToShift(request.shift_id, request.target_volunteer_id);
-    } else {
-      // If no target, just remove the requesting volunteer
-      await removeVolunteerFromShift(request.shift_id, request.requesting_volunteer_id);
-    }
-
-    return { success: true };
-  } catch (err) {
-    console.error('Exception accepting switch request:', err);
-    return { success: false, error: String(err) };
-  }
-};
-
-/**
  * Reject a switch request
  */
 export const rejectSwitchRequest = async (
@@ -469,31 +352,6 @@ export const rejectSwitchRequest = async (
     return { success: true };
   } catch (err) {
     console.error('Exception rejecting switch request:', err);
-    return { success: false, error: String(err) };
-  }
-};
-
-/**
- * Cancel a switch request (by requesting volunteer)
- */
-export const cancelSwitchRequest = async (
-  requestId: string
-): Promise<{ success: boolean; error?: string }> => {
-  try {
-    const { error } = await supabase
-      .from('shift_switch_requests')
-      .update({
-        status: 'cancelled'
-      })
-      .eq('id', requestId);
-
-    if (error) {
-      return { success: false, error: error.message };
-    }
-
-    return { success: true };
-  } catch (err) {
-    console.error('Exception cancelling switch request:', err);
     return { success: false, error: String(err) };
   }
 };
