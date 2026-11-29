@@ -15,7 +15,7 @@ _Last updated: 2026-11-29_
 
 1. Merge order: `fix/capacity-onlydates-and-blackout-sync` into `master` first, then `fix/feedback-doc-small-fixes`.
 2. After signing in locally, click through: volunteer "My Shifts" (no Switch button), first-time registration with a bad phone number, admin volunteer list with one volunteer set to Inactive.
-3. Confirm against the live database that migration `20261101000000_add_shift_slot.sql` is applied and that Friday recurring shifts have `shift_slot` set.
+3. Live database checked 2026-11-29 (read-only, Supabase SQL editor): migration `20261101000000` is applied; Friday recurring shifts are tagged one `opening` and one `closing`; all upcoming Friday shifts carry a slot (65 opening, 65 closing, none empty). Edge functions and cron were not checked.
 
 ### Local tooling
 
@@ -40,7 +40,7 @@ Source: manager's feedback doc "מערכת לו"ז תחזוקה".
 
 ## Known Issues
 
-- **Swap removal is UI-only.** The database policy from `fix-volunteer-shift-switching-rls.sql` still lets a volunteer delete or insert their own `shift_assignments` rows through the API. Tightening it needs a migration and database access.
+- **Swap removal is UI-only.** The database policy from `fix-volunteer-shift-switching-rls.sql` still lets a volunteer delete or insert their own `shift_assignments` rows through the API. Confirmed live on 2026-11-29: policies "Volunteers can remove themselves from shifts" (DELETE) and "Volunteers can add themselves to shifts" (INSERT) exist. Dropping them needs a migration.
 - **"Apply to Database doesn't work"** (feedback doc) — not reproduced. The code path in `handleApplyAssignments` looks complete; needs a live reproduction.
 - **"Shows March dates when we are in April"** (feedback doc) — screen not identified.
 - Phone validation applies only at first registration. Existing volunteers with malformed numbers are not forced to fix them, and the profile edit form does not validate.
