@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Users, Calendar, Sparkles, Plus, Trash2, Edit2,
   Search, CheckCircle, Clock, Upload, RefreshCw, BarChart3, ChevronLeft, ChevronRight, X, AlertTriangle, MapPin, User, Save, History, UserPlus, UserMinus, Mail, Repeat, UserCheck, ShieldCheck, Copy
@@ -6,7 +6,7 @@ import {
 import { Volunteer, Shift, RecurringShift, DeletedShiftOccurrence, SavedSchedule, SavedScheduleAssignment, ShiftSwitchRequest, Event, EventAttendance } from '../types';
 import { generateScheduleAI, canVolunteerWorkShift, generateMultipleScheduleOptions } from '../services/geminiService';
 import { getEffectiveCapacity, isMonthFullyBlocked } from '../lib/capacityUtils';
-import { getEligibilityIssues, ELIGIBILITY_ISSUE_LABELS } from '../lib/availabilityUtils';
+import { getEligibilityIssues, ELIGIBILITY_ISSUE_LABELS, findAvailabilityConflicts } from '../lib/availabilityUtils';
 import { getTodayStr } from '../lib/dateUtils';
 import { ADMIN_DAY_OPTIONS } from '../constants';
 import BulkUploadModal from './BulkUploadModal';
@@ -234,11 +234,43 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  // Reload every volunteer from the database. The list is otherwise loaded once
+  // when the app opens, while volunteers keep saving blocked dates — scheduling
+  // or publishing from that stale copy assigned people to dates they had
+  // blocked (December 2026). Returns null when the reload fails.
+  const refreshVolunteers = async (): Promise<Volunteer[] | null> => {
+    const { data, error } = await supabase
+      .from('volunteers')
+      .select('*')
+      .order('serial_number', { ascending: true });
+    if (error) {
+      console.error('[AdminDashboard] Failed to reload volunteers:', error);
+      return null;
+    }
+    const fresh = (data || []).map(mapVolunteerFromDB);
+    setVolunteers(fresh);
+    return fresh;
+  };
+
+  // Opening the Auto-Schedule tab re-reads availability, so the conflict
+  // banner below reflects what volunteers have saved since this tab was loaded
+  useEffect(() => {
+    if (activeTab === 'auto') refreshVolunteers();
+  }, [activeTab]);
+
   const handleGenerateSchedule = async () => {
     setIsGenerating(true);
     try {
+      // Schedule from the availability volunteers have saved right now, not from
+      // the list this tab loaded when it was opened (possibly days ago)
+      const freshVolunteers = await refreshVolunteers();
+      if (!freshVolunteers) {
+        alert('Could not load the latest volunteer availability from the database, so no schedule was generated.\n\nCheck your connection and try again.');
+        return;
+      }
+
       // Generate 3 different schedule options
-      const options = await generateMultipleScheduleOptions(volunteers, shifts, targetMonth, targetYear, 3);
+      const options = await generateMultipleScheduleOptions(freshVolunteers, shifts, targetMonth, targetYear, 3);
 
       if (options && options.length > 0) {
         setScheduleOptions(options);
@@ -277,6 +309,13 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [generatedAssignments, setGeneratedAssignments] = useState<{shiftId: string, volunteerId: string}[]>([]);
   const [isApplyingAssignments, setIsApplyingAssignments] = useState(false);
   const [assignmentsApplied, setAssignmentsApplied] = useState(false);
+
+  // Upcoming assignments (draft or published) that fall on a date the volunteer
+  // has blocked. Shown as a banner above the schedule and re-checked on publish.
+  const availabilityConflicts = useMemo(
+    () => findAvailabilityConflicts(generatedAssignments, volunteers, shifts, getTodayStr()),
+    [generatedAssignments, volunteers, shifts]
+  );
 
   // Multiple schedule options state
   const [scheduleOptions, setScheduleOptions] = useState<Array<{
@@ -849,17 +888,42 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
+    // Validate against what is in the database now: the schedule on screen may
+    // be a draft generated days ago, and volunteers edit their dates meanwhile.
+    const freshVolunteers = await refreshVolunteers();
+    if (!freshVolunteers) {
+      alert('Could not load the latest volunteer availability from the database, so nothing was published.\n\nCheck your connection and try again.');
+      return;
+    }
+
     // A draft can outlive a volunteer: if someone was deleted after the schedule
     // was generated or saved, their assignments would make the whole publish fail.
     // Drop those assignments (with the admin's consent) instead of blocking.
-    const knownVolunteerIds = new Set(volunteers.map(v => v.id));
-    const assignmentsToApply = generatedAssignments.filter(a => knownVolunteerIds.has(a.volunteerId));
+    const knownVolunteerIds = new Set(freshVolunteers.map(v => v.id));
+    let assignmentsToApply = generatedAssignments.filter(a => knownVolunteerIds.has(a.volunteerId));
     const orphanedCount = generatedAssignments.length - assignmentsToApply.length;
 
     if (orphanedCount > 0) {
       if (!confirm(`${orphanedCount} assignment(s) in this schedule belong to a volunteer who has since been deleted.\n\nRemove them and continue? The affected shift(s) will have an open spot you can fill afterwards.`)) {
         return;
       }
+    }
+
+    // Never silently publish someone onto a date they blocked
+    const conflicts = findAvailabilityConflicts(assignmentsToApply, freshVolunteers, shifts, getTodayStr());
+    if (conflicts.length > 0) {
+      const shown = conflicts.slice(0, 15).map(c => `• ${c.date}  ${c.volunteerName} (${c.location})`).join('\n');
+      const more = conflicts.length > 15 ? `\n…and ${conflicts.length - 15} more` : '';
+      const list = `${shown}${more}`;
+      if (confirm(`${conflicts.length} assignment(s) are on a date the volunteer marked as unavailable:\n\n${list}\n\nOK = remove these assignments and publish the rest (the shifts will have an open spot).\nCancel = keep them (you will be asked again before anything is published).`)) {
+        const conflictKeys = new Set(conflicts.map(c => `${c.shiftId}|${c.volunteerId}`));
+        assignmentsToApply = assignmentsToApply.filter(a => !conflictKeys.has(`${a.shiftId}|${a.volunteerId}`));
+      } else if (!confirm(`Publish anyway, with these ${conflicts.length} volunteer(s) assigned on dates they blocked?\n\nOK = publish as is.\nCancel = go back without publishing.`)) {
+        return;
+      }
+    }
+
+    if (assignmentsToApply.length !== generatedAssignments.length) {
       setGeneratedAssignments(assignmentsToApply);
     }
 
@@ -1749,6 +1813,37 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   Discard draft
                 </button>
+              </div>
+            )}
+
+            {/* Assignments on dates the volunteer blocked */}
+            {scheduleResultView !== 'none' && availabilityConflicts.length > 0 && (
+              <div className="mb-4 bg-red-50 border border-red-200 rounded-xl p-3 text-left">
+                <div className="flex items-center gap-2 text-sm font-semibold text-red-800 mb-2">
+                  <AlertTriangle size={16} className="shrink-0" />
+                  {availabilityConflicts.length} upcoming assignment(s) are on a date the volunteer marked as unavailable
+                </div>
+                <ul className="space-y-1">
+                  {availabilityConflicts.map(c => (
+                    <li key={`${c.shiftId}|${c.volunteerId}`} className="flex items-center justify-between gap-3 text-sm text-red-900">
+                      <span>
+                        {c.date} · {c.volunteerName} · {c.location}
+                        {c.issue === 'not_in_only_dates' && ' (not one of their allowed dates)'}
+                      </span>
+                      <button
+                        onClick={() => {
+                          // On a published schedule this changes what the volunteer sees right away
+                          if (!assignmentsApplied || confirm(`Remove ${c.volunteerName} from the ${c.date} shift? The schedule is published, so this takes effect immediately.`)) {
+                            handleRemoveVolunteerFromShift(c.shiftId, c.volunteerId);
+                          }
+                        }}
+                        className="text-xs font-semibold text-red-700 hover:bg-red-100 px-2 py-1 rounded whitespace-nowrap transition-colors"
+                      >
+                        Remove from shift
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 

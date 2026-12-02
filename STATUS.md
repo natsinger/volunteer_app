@@ -2,7 +2,7 @@
 
 Living document. Update after every meaningful change.
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-12-02_
 
 ## Current State
 
@@ -23,6 +23,17 @@ _Last updated: 2026-11-29_
 - `npx tsc --noEmit` at the repo root fails on OneDrive cloud-only files in `dist/` and `tmp/`. Use `npx tsc --noEmit -p tmp/tsconfig.check.json`, which covers app sources only.
 
 ## Recent Changes
+
+### 2026-12-02 — volunteers scheduled on dates they blocked (branch `ccr-cbd29852-5c42x3`)
+
+- Symptom: after the December 2026 schedule was published (2026-11-30 06:36 UTC, one "Apply to Database"), volunteers reported in WhatsApp being assigned on dates they had marked unavailable.
+- Evidence (owner ran a read-only query on the live database, 2026-12-02): 9 December assignments sat on a blocked date. Four volunteers had last saved their profile on 2026-11-29, about a day before the publish, so their blocks were in the database and were ignored. One saved after the publish. One volunteer's timestamp is the 03:30 UTC monthly prune job, so it says nothing about when they saved.
+- Cause: the scheduler honours blocked dates, but it ran on stale data and nothing re-checked before publishing. The admin screen loads volunteers once when the app opens; an unapplied schedule is kept as a draft in the browser and can be published days later; "Apply to Database" only checked that volunteers still exist.
+- Fix:
+  - `lib/availabilityUtils.ts`: new `findAvailabilityConflicts` (assignments on a blocked date, or outside a month's only-dates; weekday/location mismatches are not reported because the admin can override those on purpose).
+  - `components/AdminDashboard.tsx`: `refreshVolunteers` reloads volunteers from the database before Generate, before Apply, and when the Auto-Schedule tab opens. Apply lists conflicting assignments and asks whether to remove them, publish anyway, or go back. A red banner above the schedule lists upcoming conflicts (draft, restored draft or published) with a "Remove from shift" button each.
+- Verified: production build passes; no new type errors; `findAvailabilityConflicts` checked on synthetic data (`tmp/conflicts.check.ts`, git-ignored). **Not click-tested** (needs a real admin login).
+- Still open for December: the 7 conflicting assignments from 2026-12-04 on are still in the database until the admin replaces them. After this change is deployed they appear in the banner.
 
 ### 2026-11-29 — publish blocked by a deleted volunteer (branch `fix/publish-with-deleted-volunteer`)
 
@@ -47,6 +58,10 @@ Source: manager's feedback doc "מערכת לו"ז תחזוקה".
   - `components/AdminDashboard.tsx`: list sorts Active first, then others; non-active rows are dimmed and carry a status badge; the Edit Volunteer window gained a Status selector (Active / On Leave / Inactive). Until now the admin had no way to change status at all.
 
 ## Known Issues
+
+- **Volunteer form can lose a blocked date.** Picking a date and pressing Save without pressing "Add" saves nothing for that date but still shows "Changes saved successfully". A restored local draft also shows dates that were never saved. Not proven to have caused the December conflicts; not fixed yet.
+- **No notice when a volunteer blocks a date after the schedule is published.** The block is saved, the assignment stays. The admin now sees it in the conflicts banner, but only when they open the Auto-Schedule tab.
+- **Date ranges are built with `toISOString()`** in the blocked-dates and only-dates forms (both dashboards). A range that crosses the spring clock change can shift by one day. Not verified in a browser.
 
 - **Swap removal is UI-only.** The database policy from `fix-volunteer-shift-switching-rls.sql` still lets a volunteer delete or insert their own `shift_assignments` rows through the API. Confirmed live on 2026-11-29: policies "Volunteers can remove themselves from shifts" (DELETE) and "Volunteers can add themselves to shifts" (INSERT) exist. Dropping them needs a migration.
 - **"Apply to Database doesn't work"** (feedback doc) — not reproduced. The code path in `handleApplyAssignments` looks complete; needs a live reproduction.
