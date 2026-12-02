@@ -8,7 +8,7 @@ import { supabase } from '../lib/supabase';
 import { mapVolunteerFromDB, mapShiftFromDB } from '../lib/mappers';
 import { uploadAvatar, compressImage } from '../lib/avatarUtils';
 import { generateGoogleCalendarUrl, openGoogleCalendarForShift } from '../lib/googleCalendar';
-import { formatDateDDMMYYYY, formatMonthYear, getFirstOfNextMonthStr, getTodayStr } from '../lib/dateUtils';
+import { formatDateDDMMYYYY, formatMonthYear, getFirstOfNextMonthStr, getTodayStr, addDatesToList } from '../lib/dateUtils';
 import { isOpeningShift } from '../lib/availabilityUtils';
 import { getSchedulingTargetMonth, getMyConfirmation, confirmAvailability } from '../services/availabilityConfirmationService';
 import { SCHEDULE_CUTOFF_DAYS_BEFORE_MONTH_END } from '../constants';
@@ -699,10 +699,12 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
   const handleSave = async () => {
     // Strip past dates before saving (same from-today rule the admin screens use)
     const todayStr = getTodayStr();
+    // A date picked in the date field but never confirmed with "Add" is saved
+    // too. It used to be dropped silently while the toast still said "saved".
     const cleanedForm = {
       ...editForm,
-      blackoutDates: editForm.blackoutDates.filter(d => d >= todayStr),
-      onlyDates: editForm.onlyDates.filter(d => d >= todayStr),
+      blackoutDates: addDatesToList(editForm.blackoutDates, newBlackoutDate, newBlackoutEndDate).filter(d => d >= todayStr),
+      onlyDates: addDatesToList(editForm.onlyDates, newOnlyDate, newOnlyEndDate).filter(d => d >= todayStr),
     };
     console.log('[VolunteerDashboard] Saving changes...', cleanedForm);
     setIsSaving(true);
@@ -710,6 +712,10 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
       await updateVolunteer(cleanedForm);
       console.log('[VolunteerDashboard] Save completed successfully');
       discardDraft();
+      setNewBlackoutDate('');
+      setNewBlackoutEndDate('');
+      setNewOnlyDate('');
+      setNewOnlyEndDate('');
       setShowDiscardConfirm(false);
       setIsEditing(false);
       setToast({ message: 'Changes saved successfully', type: 'success' });
@@ -748,36 +754,10 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
 
   const addBlackoutDate = () => {
     if (!newBlackoutDate) return;
-
-    const datesToAdd: string[] = [];
-
-    // If end date is specified, add all dates in range
-    if (newBlackoutEndDate && newBlackoutEndDate >= newBlackoutDate) {
-      const startDate = new Date(newBlackoutDate);
-      const endDate = new Date(newBlackoutEndDate);
-
-      const currentDate = new Date(startDate);
-      while (currentDate <= endDate) {
-        const dateStr = currentDate.toISOString().split('T')[0];
-        if (!editForm.blackoutDates.includes(dateStr)) {
-          datesToAdd.push(dateStr);
-        }
-        currentDate.setDate(currentDate.getDate() + 1);
-      }
-    } else {
-      // Single date
-      if (!editForm.blackoutDates.includes(newBlackoutDate)) {
-        datesToAdd.push(newBlackoutDate);
-      }
-    }
-
-    if (datesToAdd.length > 0) {
-      setEditForm({
-        ...editForm,
-        blackoutDates: [...editForm.blackoutDates, ...datesToAdd].sort()
-      });
-    }
-
+    setEditForm({
+      ...editForm,
+      blackoutDates: addDatesToList(editForm.blackoutDates, newBlackoutDate, newBlackoutEndDate)
+    });
     setNewBlackoutDate('');
     setNewBlackoutEndDate('');
   };
@@ -792,36 +772,10 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
   // Functions for "Only Dates" - days the volunteer CAN come
   const addOnlyDate = () => {
     if (!newOnlyDate) return;
-
-    const datesToAdd: string[] = [];
-
-    // If end date is specified, add all dates in range
-    if (newOnlyEndDate && newOnlyEndDate >= newOnlyDate) {
-      const startDate = new Date(newOnlyDate);
-      const endDate = new Date(newOnlyEndDate);
-
-      const currentDate = new Date(startDate);
-      while (currentDate <= endDate) {
-        const dateStr = currentDate.toISOString().split('T')[0];
-        if (!editForm.onlyDates.includes(dateStr)) {
-          datesToAdd.push(dateStr);
-        }
-        currentDate.setDate(currentDate.getDate() + 1);
-      }
-    } else {
-      // Single date
-      if (!editForm.onlyDates.includes(newOnlyDate)) {
-        datesToAdd.push(newOnlyDate);
-      }
-    }
-
-    if (datesToAdd.length > 0) {
-      setEditForm({
-        ...editForm,
-        onlyDates: [...editForm.onlyDates, ...datesToAdd].sort()
-      });
-    }
-
+    setEditForm({
+      ...editForm,
+      onlyDates: addDatesToList(editForm.onlyDates, newOnlyDate, newOnlyEndDate)
+    });
     setNewOnlyDate('');
     setNewOnlyEndDate('');
   };

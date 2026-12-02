@@ -24,6 +24,13 @@ _Last updated: 2026-12-02_
 
 ## Recent Changes
 
+### 2026-12-02 — a picked date is saved even without pressing "Add" (branch `ccr-cbd29852-5c42x3`)
+
+- Symptom: in the "Days I can't volunteer" / "Days I CAN come" pickers, a date that was picked but not confirmed with "Add" was dropped on Save, while the toast still said "Changes saved successfully".
+- Fix: new `addDatesToList` in `lib/dateUtils.ts`, used by the four Add handlers and by Save in `components/VolunteerDashboard.tsx` and in the admin Edit Volunteer window (`components/AdminDashboard.tsx`). Save now includes the pending date or range, then clears the pickers.
+- Side effect: ranges are stepped in UTC, which removes the one-day shift around the spring clock change that the old `toISOString()` loops could produce.
+- Verified: build passes; no new type errors; `addDatesToList` checked on sample inputs in two time zones (`tmp/dates.check.ts`, git-ignored). **Not click-tested** (needs a real login).
+
 ### 2026-12-02 — volunteers scheduled on dates they blocked (branch `ccr-cbd29852-5c42x3`)
 
 - Symptom: after the December 2026 schedule was published (2026-11-30 06:36 UTC, one "Apply to Database"), volunteers reported in WhatsApp being assigned on dates they had marked unavailable.
@@ -59,9 +66,8 @@ Source: manager's feedback doc "מערכת לו"ז תחזוקה".
 
 ## Known Issues
 
-- **Volunteer form can lose a blocked date.** Picking a date and pressing Save without pressing "Add" saves nothing for that date but still shows "Changes saved successfully". A restored local draft also shows dates that were never saved. Not proven to have caused the December conflicts; not fixed yet.
-- **No notice when a volunteer blocks a date after the schedule is published.** The block is saved, the assignment stays. The admin now sees it in the conflicts banner, but only when they open the Auto-Schedule tab.
-- **Date ranges are built with `toISOString()`** in the blocked-dates and only-dates forms (both dashboards). A range that crosses the spring clock change can shift by one day. Not verified in a browser.
+- **A restored local draft looks saved.** A volunteer who closed the form without Save sees their dates again next time, with only a small English toast. Those dates are not in the database until they press Save.
+- **A volunteer can still block a date after the schedule is published** (for example on the last day of the month). The block is saved, the assignment stays, and the admin sees it in the conflicts banner on the Auto-Schedule tab. Owner decision 2026-12-02: no notification; the process is that the schedule is published only after everyone has filled in their preferences.
 
 - **Swap removal is UI-only.** The database policy from `fix-volunteer-shift-switching-rls.sql` still lets a volunteer delete or insert their own `shift_assignments` rows through the API. Confirmed live on 2026-11-29: policies "Volunteers can remove themselves from shifts" (DELETE) and "Volunteers can add themselves to shifts" (INSERT) exist. Dropping them needs a migration.
 - **"Apply to Database doesn't work"** (feedback doc) — not reproduced. The code path in `handleApplyAssignments` looks complete; needs a live reproduction.

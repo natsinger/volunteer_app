@@ -7,7 +7,7 @@ import { Volunteer, Shift, RecurringShift, DeletedShiftOccurrence, SavedSchedule
 import { generateScheduleAI, canVolunteerWorkShift, generateMultipleScheduleOptions } from '../services/geminiService';
 import { getEffectiveCapacity, isMonthFullyBlocked } from '../lib/capacityUtils';
 import { getEligibilityIssues, ELIGIBILITY_ISSUE_LABELS, findAvailabilityConflicts } from '../lib/availabilityUtils';
-import { getTodayStr } from '../lib/dateUtils';
+import { getTodayStr, addDatesToList } from '../lib/dateUtils';
 import { ADMIN_DAY_OPTIONS } from '../constants';
 import BulkUploadModal from './BulkUploadModal';
 import InviteVolunteerModal from './InviteVolunteerModal';
@@ -625,36 +625,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const addAdminBlackoutDate = () => {
     if (!adminNewBlackoutDate || !editingVolunteer) return;
-
-    const datesToAdd: string[] = [];
-
-    // If end date is specified, add all dates in range
-    if (adminNewBlackoutEndDate && adminNewBlackoutEndDate >= adminNewBlackoutDate) {
-      const startDate = new Date(adminNewBlackoutDate);
-      const endDate = new Date(adminNewBlackoutEndDate);
-
-      const currentDate = new Date(startDate);
-      while (currentDate <= endDate) {
-        const dateStr = currentDate.toISOString().split('T')[0];
-        if (!editingVolunteer.blackoutDates.includes(dateStr)) {
-          datesToAdd.push(dateStr);
-        }
-        currentDate.setDate(currentDate.getDate() + 1);
-      }
-    } else {
-      // Single date
-      if (!editingVolunteer.blackoutDates.includes(adminNewBlackoutDate)) {
-        datesToAdd.push(adminNewBlackoutDate);
-      }
-    }
-
-    if (datesToAdd.length > 0) {
-      setEditingVolunteer({
-        ...editingVolunteer,
-        blackoutDates: [...editingVolunteer.blackoutDates, ...datesToAdd].sort()
-      });
-    }
-
+    setEditingVolunteer({
+      ...editingVolunteer,
+      blackoutDates: addDatesToList(editingVolunteer.blackoutDates, adminNewBlackoutDate, adminNewBlackoutEndDate)
+    });
     setAdminNewBlackoutDate('');
     setAdminNewBlackoutEndDate('');
   };
@@ -669,36 +643,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const addAdminOnlyDate = () => {
     if (!adminNewOnlyDate || !editingVolunteer) return;
-
-    const datesToAdd: string[] = [];
-
-    // If end date is specified, add all dates in range
-    if (adminNewOnlyEndDate && adminNewOnlyEndDate >= adminNewOnlyDate) {
-      const startDate = new Date(adminNewOnlyDate);
-      const endDate = new Date(adminNewOnlyEndDate);
-
-      const currentDate = new Date(startDate);
-      while (currentDate <= endDate) {
-        const dateStr = currentDate.toISOString().split('T')[0];
-        if (!editingVolunteer.onlyDates.includes(dateStr)) {
-          datesToAdd.push(dateStr);
-        }
-        currentDate.setDate(currentDate.getDate() + 1);
-      }
-    } else {
-      // Single date
-      if (!editingVolunteer.onlyDates.includes(adminNewOnlyDate)) {
-        datesToAdd.push(adminNewOnlyDate);
-      }
-    }
-
-    if (datesToAdd.length > 0) {
-      setEditingVolunteer({
-        ...editingVolunteer,
-        onlyDates: [...editingVolunteer.onlyDates, ...datesToAdd].sort()
-      });
-    }
-
+    setEditingVolunteer({
+      ...editingVolunteer,
+      onlyDates: addDatesToList(editingVolunteer.onlyDates, adminNewOnlyDate, adminNewOnlyEndDate)
+    });
     setAdminNewOnlyDate('');
     setAdminNewOnlyEndDate('');
   };
@@ -721,10 +669,11 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     // Strip past dates before saving — same rule the modal uses for display,
     // so exactly what the admin sees is what gets saved
     const todayStr = getTodayStr();
+    // A date picked in the date field but never confirmed with "Add" is saved too
     const cleanedVolunteer = {
       ...editingVolunteer,
-      blackoutDates: editingVolunteer.blackoutDates.filter(d => d >= todayStr),
-      onlyDates: editingVolunteer.onlyDates.filter(d => d >= todayStr),
+      blackoutDates: addDatesToList(editingVolunteer.blackoutDates, adminNewBlackoutDate, adminNewBlackoutEndDate).filter(d => d >= todayStr),
+      onlyDates: addDatesToList(editingVolunteer.onlyDates, adminNewOnlyDate, adminNewOnlyEndDate).filter(d => d >= todayStr),
     };
 
     try {
@@ -746,6 +695,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       // Update local state
       setVolunteers(prev => prev.map(v => v.id === cleanedVolunteer.id ? cleanedVolunteer : v));
       setEditingVolunteer(null);
+      setAdminNewBlackoutDate('');
+      setAdminNewBlackoutEndDate('');
+      setAdminNewOnlyDate('');
+      setAdminNewOnlyEndDate('');
     } catch (err) {
       console.error('Unexpected error during update:', err);
       alert('An unexpected error occurred while updating volunteer');
