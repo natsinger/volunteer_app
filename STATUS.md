@@ -2,7 +2,7 @@
 
 Living document. Update after every meaningful change.
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-12-02_
 
 ## Current State
 
@@ -23,6 +23,24 @@ _Last updated: 2026-11-29_
 - `npx tsc --noEmit` at the repo root fails on OneDrive cloud-only files in `dist/` and `tmp/`. Use `npx tsc --noEmit -p tmp/tsconfig.check.json`, which covers app sources only.
 
 ## Recent Changes
+
+### 2026-12-02 — a picked date is saved even without pressing "Add" (branch `ccr-cbd29852-5c42x3`)
+
+- Symptom: in the "Days I can't volunteer" / "Days I CAN come" pickers, a date that was picked but not confirmed with "Add" was dropped on Save, while the toast still said "Changes saved successfully".
+- Fix: new `addDatesToList` in `lib/dateUtils.ts`, used by the four Add handlers and by Save in `components/VolunteerDashboard.tsx` and in the admin Edit Volunteer window (`components/AdminDashboard.tsx`). Save now includes the pending date or range, then clears the pickers.
+- Side effect: ranges are stepped in UTC, which removes the one-day shift around the spring clock change that the old `toISOString()` loops could produce.
+- Verified: build passes; no new type errors; `addDatesToList` checked on sample inputs in two time zones (`tmp/dates.check.ts`, git-ignored). **Not click-tested** (needs a real login).
+
+### 2026-12-02 — volunteers scheduled on dates they blocked (branch `ccr-cbd29852-5c42x3`)
+
+- Symptom: after the December 2026 schedule was published (2026-11-30 06:36 UTC, one "Apply to Database"), volunteers reported in WhatsApp being assigned on dates they had marked unavailable.
+- Evidence (owner ran a read-only query on the live database, 2026-12-02): 9 December assignments sat on a blocked date. Four volunteers had last saved their profile on 2026-11-29, about a day before the publish, so their blocks were in the database and were ignored. One saved after the publish. One volunteer's timestamp is the 03:30 UTC monthly prune job, so it says nothing about when they saved.
+- Cause: the scheduler honours blocked dates, but it ran on stale data and nothing re-checked before publishing. The admin screen loads volunteers once when the app opens; an unapplied schedule is kept as a draft in the browser and can be published days later; "Apply to Database" only checked that volunteers still exist.
+- Fix:
+  - `lib/availabilityUtils.ts`: new `findAvailabilityConflicts` (assignments on a blocked date, or outside a month's only-dates; weekday/location mismatches are not reported because the admin can override those on purpose).
+  - `components/AdminDashboard.tsx`: `refreshVolunteers` reloads volunteers from the database before Generate, before Apply, and when the Auto-Schedule tab opens. Apply lists conflicting assignments and asks whether to remove them, publish anyway, or go back. A red banner above the schedule lists upcoming conflicts (draft, restored draft or published) with a "Remove from shift" button each.
+- Verified: production build passes; no new type errors; `findAvailabilityConflicts` checked on synthetic data (`tmp/conflicts.check.ts`, git-ignored). **Not click-tested** (needs a real admin login).
+- Still open for December: the 7 conflicting assignments from 2026-12-04 on are still in the database until the admin replaces them. After this change is deployed they appear in the banner.
 
 ### 2026-11-29 — publish blocked by a deleted volunteer (branch `fix/publish-with-deleted-volunteer`)
 
@@ -47,6 +65,9 @@ Source: manager's feedback doc "מערכת לו"ז תחזוקה".
   - `components/AdminDashboard.tsx`: list sorts Active first, then others; non-active rows are dimmed and carry a status badge; the Edit Volunteer window gained a Status selector (Active / On Leave / Inactive). Until now the admin had no way to change status at all.
 
 ## Known Issues
+
+- **A restored local draft looks saved.** A volunteer who closed the form without Save sees their dates again next time, with only a small English toast. Those dates are not in the database until they press Save.
+- **A volunteer can still block a date after the schedule is published** (for example on the last day of the month). The block is saved, the assignment stays, and the admin sees it in the conflicts banner on the Auto-Schedule tab. Owner decision 2026-12-02: no notification; the process is that the schedule is published only after everyone has filled in their preferences.
 
 - **Swap removal is UI-only.** The database policy from `fix-volunteer-shift-switching-rls.sql` still lets a volunteer delete or insert their own `shift_assignments` rows through the API. Confirmed live on 2026-11-29: policies "Volunteers can remove themselves from shifts" (DELETE) and "Volunteers can add themselves to shifts" (INSERT) exist. Dropping them needs a migration.
 - **"Apply to Database doesn't work"** (feedback doc) — not reproduced. The code path in `handleApplyAssignments` looks complete; needs a live reproduction.

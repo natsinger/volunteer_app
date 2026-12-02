@@ -70,3 +70,26 @@ export const getFirstOfNextMonthStr = (): string => {
   const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
   return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-01`;
 };
+
+/**
+ * Add a date, or every date in a start..end range, to a sorted YYYY-MM-DD list.
+ * Shared by the "can't come" / "can come" date pickers on both dashboards, for
+ * the Add button and for Save (which also commits a date that was picked but
+ * never added). Day stepping is done in UTC, so a range never shifts by a day
+ * around a clock change. An empty `start` returns the list unchanged.
+ */
+export const addDatesToList = (existing: string[], start: string, end: string = ''): string[] => {
+  if (!start) return existing;
+  const picked: string[] = [];
+  if (end && end >= start) {
+    const cursor = new Date(`${start}T00:00:00Z`);
+    const last = new Date(`${end}T00:00:00Z`);
+    while (cursor <= last) {
+      picked.push(cursor.toISOString().slice(0, 10));
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+  } else {
+    picked.push(start);
+  }
+  return [...new Set([...existing, ...picked])].sort();
+};

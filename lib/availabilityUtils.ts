@@ -153,3 +153,60 @@ export const getEligibilityIssues = (volunteer: Volunteer, shift: Shift): Eligib
  */
 export const canVolunteerWorkShift = (volunteer: Volunteer, shift: Shift): boolean =>
   getEligibilityIssues(volunteer, shift).length === 0;
+
+/** A scheduled assignment that falls on a date the volunteer marked as unavailable. */
+export interface AvailabilityConflict {
+  shiftId: string;
+  volunteerId: string;
+  volunteerName: string;
+  date: string;
+  location: string;
+  issue: 'blackout' | 'not_in_only_dates';
+}
+
+/**
+ * Find assignments that contradict a volunteer's own date restrictions
+ * (blocked dates, or a month where they listed only-dates and this isn't one).
+ *
+ * Used to re-check a schedule against CURRENT availability before it is
+ * published: a schedule can be generated, kept as a draft and published days
+ * later, and volunteers keep editing their dates in between.
+ *
+ * Weekday/location mismatches are deliberately not reported — the admin can
+ * override-add those on purpose. Shifts before `fromDate` are skipped.
+ */
+export const findAvailabilityConflicts = (
+  assignments: Array<{ shiftId: string; volunteerId: string }>,
+  volunteers: Volunteer[],
+  shifts: Shift[],
+  fromDate: string = ''
+): AvailabilityConflict[] => {
+  const volunteerById = new Map(volunteers.map(v => [v.id, v]));
+  const shiftById = new Map(shifts.map(s => [s.id, s]));
+  const conflicts: AvailabilityConflict[] = [];
+
+  for (const { shiftId, volunteerId } of assignments) {
+    const volunteer = volunteerById.get(volunteerId);
+    const shift = shiftById.get(shiftId);
+    if (!volunteer || !shift || shift.date < fromDate) continue;
+
+    const issues = getEligibilityIssues(volunteer, shift);
+    const issue = issues.includes('blackout')
+      ? 'blackout'
+      : issues.includes('not_in_only_dates')
+        ? 'not_in_only_dates'
+        : null;
+    if (!issue) continue;
+
+    conflicts.push({
+      shiftId,
+      volunteerId,
+      volunteerName: volunteer.name,
+      date: shift.date,
+      location: shift.location,
+      issue,
+    });
+  }
+
+  return conflicts.sort((a, b) => a.date.localeCompare(b.date) || a.volunteerName.localeCompare(b.volunteerName));
+};
