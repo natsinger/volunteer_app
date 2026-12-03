@@ -1,5 +1,7 @@
-// Supabase Edge Function: Generate Magic Link for Volunteer Invite
-// Simplified version that works reliably
+// Supabase Edge Function: invite a volunteer (admins only).
+// Finds or creates the volunteer's login account, links it to their volunteer
+// record, and returns a one-time login link. With generateLinkOnly=false it
+// also tries to email the invite through Supabase Auth.
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
@@ -183,32 +185,50 @@ serve(async (req) => {
     }
 
     console.log('✅ Volunteer linked successfully')
-    console.log('Final inviteUrl value:', inviteUrl)
 
-    // Return the response
-    const response = {
-      success: true,
-      message: inviteUrl ? 'Magic link generated successfully' : 'User processed but no link generated',
-      userId,
-      inviteUrl: inviteUrl || undefined,
-      method: generateLinkOnly ? 'magic_link' : 'email',
-      debug: {
-        hadExistingUser: !!existingUser,
-        linkGenerated: !!inviteUrl,
-        generateLinkOnly: generateLinkOnly,
-      }
-    }
-
-    console.log('=== RETURNING RESPONSE ===')
-    console.log(JSON.stringify(response, null, 2))
-
-    return new Response(
-      JSON.stringify(response),
-      {
+    const json = (payload: Record<string, unknown>) =>
+      new Response(JSON.stringify(payload), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         status: 200,
-      }
-    )
+      })
+
+    // Magic-link method: hand the link back to the admin, send nothing
+    if (generateLinkOnly) {
+      if (!inviteUrl) throw new Error('No link was generated for this volunteer')
+      return json({
+        success: true,
+        message: 'Magic link generated successfully',
+        userId,
+        inviteUrl,
+        method: 'magic_link',
+      })
+    }
+
+    // Email method: send through Supabase Auth (needs SMTP). If the email
+    // cannot be sent, the admin still gets the link to pass on by hand.
+    const { error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(email, {
+      redirectTo: `${req.headers.get('origin') || 'http://localhost:5173'}`,
+    })
+
+    if (inviteError) {
+      console.warn('Email sending failed, but a link was generated:', inviteError.message)
+      return json({
+        success: true,
+        message: 'User created but email failed. Use the magic link below.',
+        userId,
+        inviteUrl,
+        emailError: inviteError.message,
+        method: 'magic_link_fallback',
+      })
+    }
+
+    return json({
+      success: true,
+      message: 'Invite sent successfully',
+      userId,
+      inviteUrl,
+      method: 'email',
+    })
   } catch (error) {
     console.error('=== FUNCTION ERROR ===')
     console.error('Error type:', error.constructor.name)
