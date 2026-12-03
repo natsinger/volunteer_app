@@ -3,6 +3,24 @@ import { Mail, X, AlertCircle, CheckCircle, Info } from 'lucide-react';
 import { Volunteer } from '../types';
 import { supabase } from '../lib/supabase';
 
+/**
+ * The real reason an edge function call failed. supabase-js only reports
+ * "Edge Function returned a non-2xx status code"; the function's own message
+ * is in the response body, which it attaches as `context`.
+ */
+const describeFunctionError = async (functionError: { message: string; context?: unknown }): Promise<string> => {
+  const response = functionError.context;
+  if (response instanceof Response) {
+    try {
+      const body = await response.clone().json();
+      if (body?.error) return String(body.error);
+    } catch {
+      // Body is not JSON — fall back to the generic message
+    }
+  }
+  return functionError.message;
+};
+
 interface InviteVolunteerModalProps {
   volunteer: Volunteer;
   onClose: () => void;
@@ -42,7 +60,7 @@ const InviteVolunteerModal: React.FC<InviteVolunteerModalProps> = ({
 
       if (functionError) {
         console.error('❌ Function error:', functionError);
-        throw functionError;
+        throw new Error(await describeFunctionError(functionError));
       }
 
       if (data?.error) {
@@ -82,7 +100,7 @@ const InviteVolunteerModal: React.FC<InviteVolunteerModalProps> = ({
       });
 
       if (functionError) {
-        throw functionError;
+        throw new Error(await describeFunctionError(functionError));
       }
 
       if (data.error) {

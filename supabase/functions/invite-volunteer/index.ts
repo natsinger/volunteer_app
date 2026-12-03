@@ -46,17 +46,24 @@ serve(async (req) => {
     console.log(`Processing invite for: ${volunteerName} (${email})`)
     console.log(`generateLinkOnly: ${generateLinkOnly}`)
 
-    // Check if user already exists
-    const { data: existingUsers, error: listError } = await supabaseAdmin.auth.admin.listUsers()
+    // Check if user already exists. listUsers returns one page at a time (50 by
+    // default), so walk every page: reading only the first one misses existing
+    // accounts once the project has more than 50 users, and the invite then fails
+    // with "already registered".
+    const wantedEmail = String(email).trim().toLowerCase()
+    let existingUser: { id: string; email?: string } | undefined
+    const perPage = 1000
+    for (let page = 1; !existingUser; page++) {
+      const { data: pageData, error: listError } = await supabaseAdmin.auth.admin.listUsers({ page, perPage })
 
-    if (listError) {
-      console.error('Error listing users:', listError)
-      throw listError
+      if (listError) {
+        console.error('Error listing users:', listError)
+        throw listError
+      }
+
+      existingUser = pageData.users.find((u) => (u.email ?? '').toLowerCase() === wantedEmail)
+      if (pageData.users.length < perPage) break
     }
-
-    console.log(`Total users in system: ${existingUsers.users.length}`)
-
-    const existingUser = existingUsers.users.find((u) => u.email === email)
     console.log('Existing user found:', !!existingUser)
 
     let userId: string

@@ -24,6 +24,13 @@ _Last updated: 2026-12-02_
 
 ## Recent Changes
 
+### 2026-12-03 — invite link fails with "Edge Function returned a non-2xx status code" (branch `ccr-cbd29852-5c42x3`)
+
+- Symptom: generating a Magic Link for a newly imported volunteer showed only the generic supabase-js message. The real cause is **not confirmed**: function logs could not be read from this session.
+- `components/InviteVolunteerModal.tsx`: the modal now shows the function's own error text (read from the response body) instead of the generic message.
+- `supabase/functions/invite-volunteer/index.ts`: the "does this email already have an account" lookup read only the first 50 auth users. It now walks every page and compares emails case-insensitively. Suspected cause of the failure (an existing account beyond the first 50 makes the invite fail with "already registered"), not proven.
+- Verified: build passes. **The edge function change is not deployed** and nothing was click-tested.
+
 ### 2026-12-02 — a picked date is saved even without pressing "Add" (branch `ccr-cbd29852-5c42x3`)
 
 - Symptom: in the "Days I can't volunteer" / "Days I CAN come" pickers, a date that was picked but not confirmed with "Add" was dropped on Save, while the toast still said "Changes saved successfully".
