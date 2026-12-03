@@ -24,6 +24,15 @@ _Last updated: 2026-12-02_
 
 ## Recent Changes
 
+### 2026-12-03 — invite link failed with "Edge Function returned a non-2xx status code" (branch `ccr-cbd29852-5c42x3`)
+
+- Cause (confirmed from the function log): `email_exists`. The volunteer already had a login account, but the function's "does this email already have an account" lookup read only the first 50 auth users (the project has 122), so it tried to create a new account.
+- `supabase/functions/invite-volunteer/index.ts`: the lookup walks every page and ignores letter case; the function now checks the `admins` table (before, any signed-in volunteer could call it and get a login link for any email); login links and stack traces are no longer logged or returned. The email-invite branch was restored from the live version, which the repo copy had dropped.
+- `components/InviteVolunteerModal.tsx`: shows the function's own error text instead of the generic message.
+- **Deployed 2026-12-03 as version 12** through the Supabase management API (the repo copy and the live version 11 had diverged; the repo is now the source of truth). Not click-tested: the invite button must be tried once as admin. The modal change is not live until the branch is merged.
+- The affected volunteer was linked by hand with SQL (owner ran it); verified linked and signed in.
+- Access: this session used a Supabase personal access token saved on the personal cloud environment `volunteer-app`. The claude.ai Supabase connector is signed in to a different organization and cannot reach this project.
+
 ### 2026-12-02 — a picked date is saved even without pressing "Add" (branch `ccr-cbd29852-5c42x3`)
 
 - Symptom: in the "Days I can't volunteer" / "Days I CAN come" pickers, a date that was picked but not confirmed with "Add" was dropped on Save, while the toast still said "Changes saved successfully".

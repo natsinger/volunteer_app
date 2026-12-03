@@ -1,5 +1,7 @@
-// Supabase Edge Function: Generate Magic Link for Volunteer Invite
-// Simplified version that works reliably
+// Supabase Edge Function: invite a volunteer (admins only).
+// Finds or creates the volunteer's login account, links it to their volunteer
+// record, and returns a one-time login link. With generateLinkOnly=false it
+// also tries to email the invite through Supabase Auth.
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
@@ -25,6 +27,39 @@ serve(async (req) => {
     console.log('Supabase URL:', supabaseUrl)
     console.log('Service key exists:', !!supabaseServiceKey)
 
+    // Only admins may invite. This function runs with the service-role key and
+    // returns a login link for whatever email it is given, so a signed-in
+    // volunteer must not be able to call it (verify_jwt alone only proves a
+    // valid Supabase JWT, which every volunteer has).
+    const authHeader = req.headers.get('Authorization')
+    if (!authHeader) {
+      return new Response(
+        JSON.stringify({ error: 'Missing authorization header' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const callerClient = createClient(supabaseUrl, Deno.env.get('SUPABASE_ANON_KEY') ?? '', {
+      global: { headers: { Authorization: authHeader } },
+    })
+    const { data: { user: caller }, error: callerError } = await callerClient.auth.getUser()
+    if (callerError || !caller) {
+      return new Response(
+        JSON.stringify({ error: 'Unauthorized' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const { data: adminRow, error: adminError } = await callerClient
+      .from('admins')
+      .select('id')
+      .eq('user_id', caller.id)
+      .single()
+    if (adminError || !adminRow) {
+      return new Response(
+        JSON.stringify({ error: 'Only admins can invite volunteers' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     // Create Supabase admin client
     const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
       auth: {
@@ -46,17 +81,24 @@ serve(async (req) => {
     console.log(`Processing invite for: ${volunteerName} (${email})`)
     console.log(`generateLinkOnly: ${generateLinkOnly}`)
 
-    // Check if user already exists
-    const { data: existingUsers, error: listError } = await supabaseAdmin.auth.admin.listUsers()
+    // Check if user already exists. listUsers returns one page at a time (50 by
+    // default), so walk every page: reading only the first one misses existing
+    // accounts once the project has more than 50 users, and the invite then fails
+    // with "already registered".
+    const wantedEmail = String(email).trim().toLowerCase()
+    let existingUser: { id: string; email?: string } | undefined
+    const perPage = 1000
+    for (let page = 1; !existingUser; page++) {
+      const { data: pageData, error: listError } = await supabaseAdmin.auth.admin.listUsers({ page, perPage })
 
-    if (listError) {
-      console.error('Error listing users:', listError)
-      throw listError
+      if (listError) {
+        console.error('Error listing users:', listError)
+        throw listError
+      }
+
+      existingUser = pageData.users.find((u) => (u.email ?? '').toLowerCase() === wantedEmail)
+      if (pageData.users.length < perPage) break
     }
-
-    console.log(`Total users in system: ${existingUsers.users.length}`)
-
-    const existingUser = existingUsers.users.find((u) => u.email === email)
     console.log('Existing user found:', !!existingUser)
 
     let userId: string
@@ -143,32 +185,50 @@ serve(async (req) => {
     }
 
     console.log('✅ Volunteer linked successfully')
-    console.log('Final inviteUrl value:', inviteUrl)
 
-    // Return the response
-    const response = {
-      success: true,
-      message: inviteUrl ? 'Magic link generated successfully' : 'User processed but no link generated',
-      userId,
-      inviteUrl: inviteUrl || undefined,
-      method: generateLinkOnly ? 'magic_link' : 'email',
-      debug: {
-        hadExistingUser: !!existingUser,
-        linkGenerated: !!inviteUrl,
-        generateLinkOnly: generateLinkOnly,
-      }
-    }
-
-    console.log('=== RETURNING RESPONSE ===')
-    console.log(JSON.stringify(response, null, 2))
-
-    return new Response(
-      JSON.stringify(response),
-      {
+    const json = (payload: Record<string, unknown>) =>
+      new Response(JSON.stringify(payload), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         status: 200,
-      }
-    )
+      })
+
+    // Magic-link method: hand the link back to the admin, send nothing
+    if (generateLinkOnly) {
+      if (!inviteUrl) throw new Error('No link was generated for this volunteer')
+      return json({
+        success: true,
+        message: 'Magic link generated successfully',
+        userId,
+        inviteUrl,
+        method: 'magic_link',
+      })
+    }
+
+    // Email method: send through Supabase Auth (needs SMTP). If the email
+    // cannot be sent, the admin still gets the link to pass on by hand.
+    const { error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(email, {
+      redirectTo: `${req.headers.get('origin') || 'http://localhost:5173'}`,
+    })
+
+    if (inviteError) {
+      console.warn('Email sending failed, but a link was generated:', inviteError.message)
+      return json({
+        success: true,
+        message: 'User created but email failed. Use the magic link below.',
+        userId,
+        inviteUrl,
+        emailError: inviteError.message,
+        method: 'magic_link_fallback',
+      })
+    }
+
+    return json({
+      success: true,
+      message: 'Invite sent successfully',
+      userId,
+      inviteUrl,
+      method: 'email',
+    })
   } catch (error) {
     console.error('=== FUNCTION ERROR ===')
     console.error('Error type:', error.constructor.name)
@@ -179,7 +239,6 @@ serve(async (req) => {
       JSON.stringify({
         error: error.message || 'An error occurred while processing the invite',
         errorType: error.constructor.name,
-        errorStack: error.stack,
       }),
       {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
