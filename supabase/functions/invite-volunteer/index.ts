@@ -25,6 +25,39 @@ serve(async (req) => {
     console.log('Supabase URL:', supabaseUrl)
     console.log('Service key exists:', !!supabaseServiceKey)
 
+    // Only admins may invite. This function runs with the service-role key and
+    // returns a login link for whatever email it is given, so a signed-in
+    // volunteer must not be able to call it (verify_jwt alone only proves a
+    // valid Supabase JWT, which every volunteer has).
+    const authHeader = req.headers.get('Authorization')
+    if (!authHeader) {
+      return new Response(
+        JSON.stringify({ error: 'Missing authorization header' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const callerClient = createClient(supabaseUrl, Deno.env.get('SUPABASE_ANON_KEY') ?? '', {
+      global: { headers: { Authorization: authHeader } },
+    })
+    const { data: { user: caller }, error: callerError } = await callerClient.auth.getUser()
+    if (callerError || !caller) {
+      return new Response(
+        JSON.stringify({ error: 'Unauthorized' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const { data: adminRow, error: adminError } = await callerClient
+      .from('admins')
+      .select('id')
+      .eq('user_id', caller.id)
+      .single()
+    if (adminError || !adminRow) {
+      return new Response(
+        JSON.stringify({ error: 'Only admins can invite volunteers' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     // Create Supabase admin client
     const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
       auth: {
@@ -186,7 +219,6 @@ serve(async (req) => {
       JSON.stringify({
         error: error.message || 'An error occurred while processing the invite',
         errorType: error.constructor.name,
-        errorStack: error.stack,
       }),
       {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
