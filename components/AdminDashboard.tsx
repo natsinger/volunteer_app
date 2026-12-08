@@ -19,7 +19,8 @@ import { mapVolunteerToDB, mapVolunteerFromDB, mapShiftToDB, mapShiftFromDB, map
 import { generateShiftInstances, mergeShifts, getMonthRange, getDayName } from '../lib/recurringShiftUtils';
 import { generateShiftsForNextMonths } from '../lib/shiftGenerator';
 import { saveSchedule, updateSchedule, loadSavedSchedules, loadScheduleAssignments, deleteSchedule, getLatestScheduleForMonth, unpublishPreviousSchedules } from '../services/scheduleHistoryService';
-import { applyScheduleAssignments, getShiftAssignments, addVolunteerToShift as dbAddVolunteerToShift, removeVolunteerFromShift as dbRemoveVolunteerFromShift, clearMonthAssignments, getPendingSwitchRequests, getAllSwitchRequests } from '../services/shiftAssignmentService';
+import { applyScheduleAssignments, getShiftAssignments, addVolunteerToShift as dbAddVolunteerToShift, removeVolunteerFromShift as dbRemoveVolunteerFromShift, clearMonthAssignments, getPendingSwitchRequests, getAllSwitchRequests, hasActiveSession } from '../services/shiftAssignmentService';
+import { getMonthShiftIds, shouldLoadFromDatabase } from '../lib/scheduleState';
 import { getPendingUsers, approveUserAsAdmin, approveUserAsVolunteer, rejectPendingUser, PendingUser } from '../services/userApprovalService';
 import { sendPreferenceReminders } from '../services/reminderService';
 import { getConfirmationsForMonth, AvailabilityConfirmation } from '../services/availabilityConfirmationService';
@@ -309,6 +310,11 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [generatedAssignments, setGeneratedAssignments] = useState<{shiftId: string, volunteerId: string}[]>([]);
   const [isApplyingAssignments, setIsApplyingAssignments] = useState(false);
   const [assignmentsApplied, setAssignmentsApplied] = useState(false);
+  // Latest values for async loaders, which otherwise read a stale render
+  const generatedAssignmentsRef = React.useRef(generatedAssignments);
+  generatedAssignmentsRef.current = generatedAssignments;
+  const assignmentsAppliedRef = React.useRef(assignmentsApplied);
+  assignmentsAppliedRef.current = assignmentsApplied;
 
   // Upcoming assignments (draft or published) that fall on a date the volunteer
   // has blocked. Shown as a banner above the schedule and re-checked on publish.
@@ -806,16 +812,22 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Load existing assignments from the database
   const loadExistingAssignments = async () => {
     if (displayedShifts.length === 0) return;
-    // A restored unapplied draft is newer than whatever is in the DB — keep it
-    if (draftRestoredRef.current) return;
-
     const shiftIds = displayedShifts.map(s => s.id);
+    // Unpublished work on screen (generated, edited, restored or loaded from
+    // history) is newer than the database and must not be replaced by it
+    const mayLoad = () => shouldLoadFromDatabase({
+      draftRestored: draftRestoredRef.current,
+      published: assignmentsAppliedRef.current,
+      onScreen: generatedAssignmentsRef.current,
+      monthShiftIds: shiftIds,
+    });
+    if (!mayLoad()) return;
+
     const dbAssignments = await getShiftAssignments(shiftIds);
 
-    // Re-check after the await: the draft-restore effect may have run while
-    // the fetch was in flight (effect ordering on month switch) — a stale
-    // response must not clobber the restored draft
-    if (draftRestoredRef.current) return;
+    // Re-check after the await: a draft may have been restored or generated
+    // while the fetch was in flight, and a stale response must not clobber it
+    if (!mayLoad()) return;
 
     // Convert to the format expected by generatedAssignments
     const assignments = dbAssignments.map(a => ({
@@ -838,6 +850,11 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     if (!confirm('Apply these assignments to the database? This will replace any existing assignments for this month. Volunteers will be able to see their shifts.')) {
+      return;
+    }
+
+    if (!(await hasActiveSession())) {
+      alert('Your login has expired, so nothing was published.\n\nSign out, sign in again and retry. Your on-screen changes are kept as a draft in this browser.');
       return;
     }
 
@@ -1042,6 +1059,11 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
+    if (!(await hasActiveSession())) {
+      alert('Your login has expired, so nothing was saved.\n\nSign out, sign in again and retry. Your on-screen changes are kept as a draft in this browser.');
+      return;
+    }
+
     let result;
     if (saveMode === 'update' && selectedScheduleToUpdate) {
       // Preserve the existing published flag — saving metadata changes
@@ -1057,7 +1079,15 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
         nextIsPublished
       );
     } else {
-      // Create new schedule
+      // A new copy of the published schedule becomes the published version;
+      // unpublish the old one so the month never has two
+      if (assignmentsApplied) {
+        const unpublish = await unpublishPreviousSchedules(targetMonth, targetYear);
+        if (!unpublish.success) {
+          alert(`Failed to save schedule: ${unpublish.error}`);
+          return;
+        }
+      }
       result = await saveSchedule(
         scheduleNameInput,
         targetMonth,
@@ -1069,16 +1099,19 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     if (result.success && result.scheduleId) {
-
       const action = saveMode === 'update' ? 'updated' : 'saved';
-      alert(`Schedule ${action} successfully!`);
-
       setShowSaveScheduleModal(false);
       setScheduleNameInput('');
       setScheduleNotesInput('');
       setSaveMode('create');
       setSelectedScheduleToUpdate(null);
       loadScheduleHistory();
+
+      if (assignmentsApplied) {
+        alert(`Schedule ${action} to history.\n\nThis schedule is published: every change you made on screen was already saved and is visible to volunteers.`);
+      } else if (confirm(`Schedule ${action} to history as a DRAFT.\n\nVolunteers do not see drafts. Publish it now so volunteers see these changes?\n\nOK = publish now (Apply to Database).\nCancel = keep it as a draft.`)) {
+        await handleApplyAssignments();
+      }
     } else {
       const action = saveMode === 'update' ? 'update' : 'save';
       alert(`Failed to ${action} schedule: ${result.error}`);
@@ -1086,6 +1119,25 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleLoadSchedule = async (scheduleId: string) => {
+    const schedule = savedSchedules.find(s => s.id === scheduleId);
+
+    // The published schedule's saved copy is frozen at publish time, while the
+    // admin's later edits go straight to the live table. Loading that copy
+    // brought removed volunteers back on screen, so show the live version.
+    if (schedule?.isPublished) {
+      const monthShiftIds = getMonthShiftIds(shifts, schedule.targetYear, schedule.targetMonth);
+      const live = monthShiftIds.length > 0 ? await getShiftAssignments(monthShiftIds) : [];
+      draftRestoredRef.current = false;
+      setRestoredDraftAt(null);
+      setGeneratedAssignments(live.map(a => ({ shiftId: a.shiftId, volunteerId: a.volunteerId })));
+      setAssignmentsApplied(true);
+      setTargetMonth(schedule.targetMonth);
+      setTargetYear(schedule.targetYear);
+      setScheduleResultView('calendar');
+      setShowScheduleHistory(false);
+      return;
+    }
+
     const result = await loadScheduleAssignments(scheduleId);
     if (result.success && result.assignments) {
       const assignments = result.assignments.map(a => ({
@@ -1093,17 +1145,13 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
         volunteerId: a.volunteerId,
       }));
       setGeneratedAssignments(assignments);
+      // An unpublished version is a draft: edits stay on screen until Apply
+      setAssignmentsApplied(false);
       setScheduleResultView('calendar');
       setShowScheduleHistory(false);
-
-      // Set the target month/year to match the loaded schedule, and
-      // restore the published flag so a later Save doesn't silently
-      // unpublish a schedule that was previously applied to the database.
-      const schedule = savedSchedules.find(s => s.id === scheduleId);
       if (schedule) {
         setTargetMonth(schedule.targetMonth);
         setTargetYear(schedule.targetYear);
-        setAssignmentsApplied(schedule.isPublished);
       }
     } else {
       alert(`Failed to load schedule: ${result.error}`);
@@ -1193,6 +1241,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     // (they read the shift_assignments table directly).
     if (!assignmentsApplied) return;
 
+    if (!(await hasActiveSession())) {
+      setGeneratedAssignments(prev => prev.filter(a => !(a.shiftId === shiftId && a.volunteerId === volunteerId)));
+      alert('Your login has expired, so the volunteer was NOT added.\n\nSign out, sign in again and retry.');
+      return;
+    }
+
     const result = await dbAddVolunteerToShift(shiftId, volunteerId);
     if (!result.success) {
       console.error('Failed to add volunteer to shift in database:', result.error);
@@ -1218,25 +1272,26 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
+    if (!(await hasActiveSession())) {
+      setGeneratedAssignments(prev =>
+        prev.some(a => a.shiftId === shiftId && a.volunteerId === volunteerId) ? prev : [...prev, { shiftId, volunteerId }]
+      );
+      alert('Your login has expired, so the volunteer was NOT removed.\n\nSign out, sign in again and retry.');
+      return;
+    }
+
     const result = await dbRemoveVolunteerFromShift(shiftId, volunteerId);
     console.log('[AdminDashboard] Remove result:', result);
 
     if (!result.success) {
-      // Check if this is just a "not found" error (draft schedule, not in DB yet)
-      // In that case, the local state update is sufficient
-      const isNotFoundError = result.error?.includes('not have permission') || result.error?.includes('Could not remove');
-
-      if (isNotFoundError) {
-        // Assignment wasn't in DB - that's OK for draft schedules
-        console.log('[AdminDashboard] Assignment not in database (draft schedule) - local state updated');
-      } else {
-        // Real error - rollback
-        console.error('[AdminDashboard] Failed to remove volunteer from shift in database:', result.error);
-        setGeneratedAssignments(prev => [...prev, { shiftId, volunteerId }]);
-        alert(`Failed to remove volunteer from database: ${result.error || 'Unknown error'}`);
-      }
-    } else {
-      console.log('[AdminDashboard] Successfully removed volunteer from shift_assignments table');
+      // Still in the database: put them back on screen so the admin sees the truth
+      console.error('[AdminDashboard] Failed to remove volunteer from shift in database:', result.error);
+      setGeneratedAssignments(prev =>
+        prev.some(a => a.shiftId === shiftId && a.volunteerId === volunteerId)
+          ? prev
+          : [...prev, { shiftId, volunteerId }]
+      );
+      alert(`The volunteer was NOT removed.\n\n${result.error || 'Unknown error'}`);
     }
   };
 
@@ -1927,6 +1982,19 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ) : (
               // Results View (Calendar or Stats)
               <div className="text-left">
+                {/* Whether edits here are live or still a draft */}
+                <div
+                  data-testid="schedule-status"
+                  className={`mb-4 rounded-xl border p-3 text-sm ${
+                    assignmentsApplied
+                      ? 'bg-green-50 border-green-200 text-green-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
+                >
+                  {assignmentsApplied
+                    ? 'Published. Every change you make here is saved immediately and volunteers see it.'
+                    : 'Draft. Volunteers do not see this schedule or your changes until you press "Apply to Database".'}
+                </div>
                 <div className="flex justify-between items-center mb-6">
                   <div className="flex gap-2 bg-white p-1 rounded-lg border border-slate-200">
                     <button 

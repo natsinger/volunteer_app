@@ -2,7 +2,7 @@
 
 Living document. Update after every meaningful change.
 
-_Last updated: 2026-12-02_
+_Last updated: 2026-12-08_
 
 ## Current State
 
@@ -23,6 +23,20 @@ _Last updated: 2026-12-02_
 - `npx tsc --noEmit` at the repo root fails on OneDrive cloud-only files in `dist/` and `tmp/`. Use `npx tsc --noEmit -p tmp/tsconfig.check.json`, which covers app sources only.
 
 ## Recent Changes
+
+### 2026-12-08 — removed volunteers "still there"; Save to History neither saved nor published (branch `ccr-cbd29852-5c42x3`)
+
+Reported by the admin. Live data checked read-only on 2026-12-08: the published December copy in history (`saved_schedule_assignments`, last written 2026-12-03 06:35 UTC) differed from the live table in 11 places (10 volunteers removed live still listed, 1 added live missing). Request logs only reach back one day, so the admin's exact clicks could not be replayed.
+
+Causes found, each now covered by a test that fails on the old code:
+- **Volunteers' "Monthly Schedule" read the copy frozen at publish time**, not the live table. `components/VolunteerDashboard.tsx` now loads the month's shifts and live `shift_assignments`.
+- **Reloading from the database replaced an unpublished draft on screen** (any re-render that changed the shift list re-ran `loadExistingAssignments`), wiping the admin's removals and flipping the screen to "Published". New `lib/scheduleState.ts` (`shouldLoadFromDatabase`) keeps unpublished work.
+- **Opening the published schedule from history loaded the stale copy.** It now loads the live version.
+- **A removal the database silently refused was treated as success** (row-level security returns no error when, for example, the login expired). `removeVolunteerFromShift` now reads the row back; the screen puts the volunteer back and says so.
+- **Writes from an expired login**: remove, add, Save to History and Apply now check the session first and say so instead of failing silently.
+- **Save to History never publishes.** It now says whether the schedule is a draft and offers to publish it right away; a status line above the schedule says "Published" (edits are live) or "Draft". Saving a new copy of a published schedule unpublishes the old one, so a month never has two.
+
+Tests: `npm test` (vitest, new). 28 tests: unit tests for eligibility, conflicts, dates, the load rule and the removal service, and screen tests that click through the admin and volunteer screens with the database mocked (`tests/`). Production build passes; no new type errors. **Not click-tested against the live database** (needs an admin login).
 
 ### 2026-12-03 — invite link failed with "Edge Function returned a non-2xx status code" (branch `ccr-cbd29852-5c42x3`)
 
@@ -82,7 +96,7 @@ Source: manager's feedback doc "מערכת לו"ז תחזוקה".
 - **"Apply to Database doesn't work"** (feedback doc) — not reproduced. The code path in `handleApplyAssignments` looks complete; needs a live reproduction.
 - **"Shows March dates when we are in April"** (feedback doc) — screen not identified.
 - Phone validation applies only at first registration. Existing volunteers with malformed numbers are not forced to fix them, and the profile edit form does not validate.
-- No automated tests exist; `package.json` has no test or lint script.
+- No lint script. Tests cover the schedule flows above, not the whole app.
 - Type-check reports 10 errors, none in code changed on 2026-11-29: `import.meta.env` has no types (missing `vite/client` reference) in `lib/supabase.ts` and three services, and `unknown` inference at `AdminDashboard.tsx` lines 879 and 971 and `VolunteerDashboard.tsx` line 1195. The Vite build does not type-check, so it still passes.
 - Pre-existing unused code left untouched: `rejectSwitchRequest`, `getPendingSwitchRequests`, the `Trash2` import in `VolunteerDashboard.tsx`.
 - `PRD.md` and `TECH_SPEC.md` do not exist yet.
@@ -96,7 +110,7 @@ Source: manager's feedback doc "מערכת לו"ז תחזוקה".
    - Course graduates: no workshop choice for the first six months (needs a course-completion date on the volunteer).
    - WhatsApp notifications (availability reminder, schedule published, upcoming shift) — needs a paid WhatsApp Business provider.
    - True auto-save of availability, versus today's local draft + leave-page warning.
-5. Add a test runner (`vitest`) and cover `lib/phoneUtils.ts`, `lib/capacityUtils.ts`, `lib/availabilityUtils.ts`.
+5. Extend tests to `lib/phoneUtils.ts` and `lib/capacityUtils.ts`; run `npm test` in CI.
 
 ## Project Structure
 
@@ -110,6 +124,7 @@ components/                                   screens and modals
 contexts/AuthContext.tsx                      Supabase auth session and role
 lib/                                          pure helpers
   availabilityUtils.ts, capacityUtils.ts      eligibility and monthly capacity rules
+  scheduleState.ts                            when the DB may replace the admin's on-screen schedule
   dateUtils.ts, phoneUtils.ts, mappers.ts     formatting, phone validation, DB row mapping
 services/                                     Supabase calls and the scheduling algorithm
   geminiService.ts                            scheduler
@@ -119,5 +134,6 @@ services/                                     Supabase calls and the scheduling 
 supabase/functions/                           edge functions (reminders, notifications, invites)
 supabase/migrations/                          database migrations applied via the Supabase CLI
 *.sql (repo root)                             older one-off SQL scripts, run by hand
+tests/                                        vitest unit and screen tests (`npm test`)
 tmp/                                          scratch (git-ignored)
 ```

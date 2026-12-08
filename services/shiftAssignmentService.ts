@@ -197,13 +197,18 @@ export const addVolunteerToShift = async (
 };
 
 /**
- * Remove a volunteer from a shift
- * Uses .select() to verify deletion actually occurred (RLS can silently block deletes)
+ * Remove a volunteer from a shift.
+ *
+ * A DELETE that row-level security blocks (for example after the admin's login
+ * expired) returns no error and no rows, exactly like deleting a row that was
+ * never there. The old code treated both as "fine", so blocked removals looked
+ * successful and the volunteer reappeared on the next load. When nothing was
+ * deleted we now read the row back: gone → `alreadyGone`, still there → failure.
  */
 export const removeVolunteerFromShift = async (
   shiftId: string,
   volunteerId: string
-): Promise<{ success: boolean; error?: string }> => {
+): Promise<{ success: boolean; alreadyGone?: boolean; error?: string }> => {
   try {
     const { data, error } = await supabase
       .from('shift_assignments')
@@ -217,17 +222,39 @@ export const removeVolunteerFromShift = async (
       return { success: false, error: error.message };
     }
 
-    // Check if any row was actually deleted (RLS can silently block deletes)
-    if (!data || data.length === 0) {
-      console.error('No assignment was deleted - possible RLS policy issue');
-      return { success: false, error: 'Could not remove assignment. You may not have permission to modify this shift.' };
+    if (data && data.length > 0) return { success: true };
+
+    const { data: remaining, error: checkError } = await supabase
+      .from('shift_assignments')
+      .select('id')
+      .eq('shift_id', shiftId)
+      .eq('volunteer_id', volunteerId);
+
+    if (checkError) {
+      return { success: false, error: `Could not confirm the removal: ${checkError.message}` };
     }
 
-    return { success: true };
+    if (!remaining || remaining.length === 0) {
+      return { success: true, alreadyGone: true };
+    }
+
+    return {
+      success: false,
+      error: 'The database refused the removal, so the volunteer is still assigned. Your login may have expired: sign out, sign in again and retry.',
+    };
   } catch (err) {
     console.error('Exception removing volunteer from shift:', err);
     return { success: false, error: String(err) };
   }
+};
+
+/**
+ * Is there a signed-in session right now? Admin writes go through row-level
+ * security, which silently ignores updates and deletes from an expired session.
+ */
+export const hasActiveSession = async (): Promise<boolean> => {
+  const { data, error } = await supabase.auth.getSession();
+  return !error && !!data.session;
 };
 
 /**

@@ -93,3 +93,14 @@ export const addDatesToList = (existing: string[], start: string, end: string = 
   }
   return [...new Set([...existing, ...picked])].sort();
 };
+
+/**
+ * First day of a month and first day of the next one, as YYYY-MM-DD, for
+ * "date >= start and date < end" queries. Month is 1-12.
+ */
+export const getMonthBounds = (year: number, month: number): { start: string; end: string } => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  return { start: `${year}-${pad(month)}-01`, end: `${nextYear}-${pad(nextMonth)}-01` };
+};
