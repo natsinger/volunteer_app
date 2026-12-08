@@ -1,14 +1,14 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Calendar, Clock, MapPin, Check, Plus, Trash2, X, RefreshCw, Users, User, Phone, Camera, Upload, CalendarCheck, AlertTriangle, Pencil } from 'lucide-react';
-import { Volunteer, Shift, ShiftAssignment, SavedSchedule, SavedScheduleAssignment, Event, EventAttendance } from '../types';
+import { Volunteer, Shift, ShiftAssignment, SavedSchedule, Event, EventAttendance } from '../types';
 import { getVolunteerAssignments, getShiftAssignments } from '../services/shiftAssignmentService';
-import { loadPublishedSchedules, loadScheduleAssignments } from '../services/scheduleHistoryService';
+import { loadPublishedSchedules } from '../services/scheduleHistoryService';
 import { loadPublishedEvents, getEventAttendances, toggleEventAttendance } from '../services/eventService';
 import { supabase } from '../lib/supabase';
 import { mapVolunteerFromDB, mapShiftFromDB } from '../lib/mappers';
 import { uploadAvatar, compressImage } from '../lib/avatarUtils';
 import { generateGoogleCalendarUrl, openGoogleCalendarForShift } from '../lib/googleCalendar';
-import { formatDateDDMMYYYY, formatMonthYear, getFirstOfNextMonthStr, getTodayStr, addDatesToList } from '../lib/dateUtils';
+import { formatDateDDMMYYYY, formatMonthYear, getFirstOfNextMonthStr, getTodayStr, addDatesToList, getMonthBounds } from '../lib/dateUtils';
 import { isOpeningShift } from '../lib/availabilityUtils';
 import { getSchedulingTargetMonth, getMyConfirmation, confirmAvailability } from '../services/availabilityConfirmationService';
 import { SCHEDULE_CUTOFF_DAYS_BEFORE_MONTH_END } from '../constants';
@@ -190,7 +190,7 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
   const [monthlySchedules, setMonthlySchedules] = useState<SavedSchedule[]>([]);
   const [selectedSchedule, setSelectedSchedule] = useState<SavedSchedule | null>(null);
   const [scheduleShifts, setScheduleShifts] = useState<Shift[]>([]);
-  const [scheduleAssignments, setScheduleAssignments] = useState<SavedScheduleAssignment[]>([]);
+  const [scheduleAssignments, setScheduleAssignments] = useState<ShiftAssignment[]>([]);
   const [isLoadingSchedule, setIsLoadingSchedule] = useState(false);
 
   // Events state
@@ -371,48 +371,36 @@ const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({ currentUser, sh
     setIsLoadingSchedule(true);
     setSelectedSchedule(schedule);
     try {
-      console.log('[VolunteerDashboard] Loading schedule details for:', schedule.name, '(ID:', schedule.id, ')');
+      // Show the LIVE schedule for the published month. The saved copy is
+      // frozen at publish time, so after the admin removed or added someone it
+      // kept showing the old team (removed volunteers were "still there").
+      const { start, end } = getMonthBounds(schedule.targetYear, schedule.targetMonth);
+      const { data, error } = await supabase
+        .from('shifts')
+        .select('*')
+        .gte('date', start)
+        .lt('date', end);
 
-      // Load assignments for this schedule
-      const assignmentsResult = await loadScheduleAssignments(schedule.id);
-      console.log('[VolunteerDashboard] Loaded', assignmentsResult.assignments?.length || 0, 'total assignments from saved_schedule_assignments');
+      if (error || !data) {
+        console.error('[VolunteerDashboard] Error loading the month\'s shifts:', error);
+        return;
+      }
 
-      if (assignmentsResult.success && assignmentsResult.assignments) {
-        setScheduleAssignments(assignmentsResult.assignments);
+      const monthShifts = data.map(mapShiftFromDB);
+      const assignments = monthShifts.length > 0
+        ? await getShiftAssignments(monthShifts.map(s => s.id))
+        : [];
+      setScheduleAssignments(assignments);
 
-        // Debug: Show this volunteer's assignments from this schedule
-        const myAssignmentsFromSchedule = assignmentsResult.assignments.filter(a => a.volunteerId === currentUser.id);
-        console.log('[VolunteerDashboard] My assignments from this schedule:', myAssignmentsFromSchedule.length);
-        console.log('[VolunteerDashboard] My shift IDs from saved_schedule_assignments:', myAssignmentsFromSchedule.map(a => a.shiftId));
+      // Only shifts that have someone on them, in date and time order
+      const staffedShiftIds = new Set(assignments.map(a => a.shiftId));
+      const staffedShifts = monthShifts
+        .filter(s => staffedShiftIds.has(s.id))
+        .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+      setScheduleShifts(staffedShifts);
 
-        // Get unique shift IDs
-        const shiftIds = [...new Set(assignmentsResult.assignments.map(a => a.shiftId))];
-
-        // Fetch shift details
-        if (shiftIds.length > 0) {
-          const { data, error } = await supabase
-            .from('shifts')
-            .select('*')
-            .in('id', shiftIds);
-
-          if (!error && data) {
-            const shifts = data.map(mapShiftFromDB).sort((a, b) => {
-              // Sort by date and time
-              if (a.date !== b.date) return a.date.localeCompare(b.date);
-              return a.startTime.localeCompare(b.startTime);
-            });
-            setScheduleShifts(shifts);
-
-            // Debug: Show which shifts are assigned to this volunteer in the monthly schedule
-            const myShiftIdsFromSchedule = new Set(myAssignmentsFromSchedule.map(a => a.shiftId));
-            const myScheduleShifts = shifts.filter(s => myShiftIdsFromSchedule.has(s.id));
-            console.log('[VolunteerDashboard] My shifts in monthly schedule view:');
-            myScheduleShifts.forEach(s => console.log(`  - ${s.date}: ${s.title} (${s.startTime} - ${s.endTime})`));
-
-            // Load coworkers for all shifts
-            await loadAllCoworkers(shiftIds);
-          }
-        }
+      if (staffedShifts.length > 0) {
+        await loadAllCoworkers(staffedShifts.map(s => s.id));
       }
     } catch (error) {
       console.error('Error loading schedule details:', error);
