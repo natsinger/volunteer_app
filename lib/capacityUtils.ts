@@ -73,3 +73,42 @@ export const getEffectiveCapacity = (
 export const isMonthFullyBlocked = (volunteer: Volunteer, monthShifts: Shift[]): boolean =>
   getEffectiveCapacity(volunteer, monthShifts) === 0 &&
   getEffectiveCapacity(volunteer, monthShifts, { ignoreDateRestrictions: true }) > 0;
+
+/** Why a volunteer can take no shifts this month. */
+export type ZeroCapacityReason = 'no_frequency' | 'no_days' | 'no_matching_shifts' | 'dates_blocked';
+
+export const ZERO_CAPACITY_REASON_LABELS: Record<ZeroCapacityReason, string> = {
+  no_frequency: 'no frequency set',
+  no_days: 'no days chosen',
+  no_matching_shifts: "no shift this month matches their days and location",
+  dates_blocked: 'blocked all their matching dates this month',
+};
+
+export interface CapacityInfo {
+  /** Shifts they can take this month (same number the scheduler uses) */
+  capacity: number;
+  /** What their frequency alone allows (once a week = 4, twice a month = 2, ...) */
+  frequencyCapacity: number;
+  /** Set only when capacity is 0 */
+  reason: ZeroCapacityReason | null;
+}
+
+/** Capacity for the month plus, when it is 0, the reason, so the screen can say why. */
+export const explainCapacity = (volunteer: Volunteer, monthShifts: Shift[]): CapacityInfo => {
+  const capacity = getEffectiveCapacity(volunteer, monthShifts);
+  const frequencyCapacity = getFrequencyCapacity(volunteer.frequency);
+  let reason: ZeroCapacityReason | null = null;
+  if (capacity === 0) {
+    if (frequencyCapacity === 0) reason = 'no_frequency';
+    else if (volunteer.preferredDays.length === 0 && !volunteer.onlyDates.some(d => monthShifts.some(s => s.date === d))) reason = 'no_days';
+    else if (isMonthFullyBlocked(volunteer, monthShifts)) reason = 'dates_blocked';
+    else reason = 'no_matching_shifts';
+  }
+  return { capacity, frequencyCapacity, reason };
+};
+
+/** "1 of 2 shifts" or "1 assigned · can take 0 (no days chosen)" */
+export const formatCapacity = (assigned: number, info: CapacityInfo): string =>
+  info.capacity > 0
+    ? `${assigned} of ${info.capacity} shift${info.capacity === 1 ? '' : 's'}`
+    : `${assigned} assigned · can take 0 (${ZERO_CAPACITY_REASON_LABELS[info.reason ?? 'no_matching_shifts']})`;

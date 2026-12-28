@@ -71,6 +71,27 @@ export const isOpeningShift = (shift: Shift): boolean =>
     ? shift.shiftSlot === 'opening'
     : parseInt(shift.startTime.split(':')[0], 10) < 14;
 
+/** How a Tuesday or Friday shift is split, for display. */
+export interface ShiftSlotInfo {
+  /** Short label: Opening / Closing (Friday), Morning / Evening (Tuesday) */
+  label: 'Opening' | 'Closing' | 'Morning' | 'Evening';
+  /** True when the shift has no slot tag and the label was guessed from its start time */
+  inferred: boolean;
+}
+
+/**
+ * The slot a Tuesday or Friday shift counts as when matching preferences, or
+ * null for other days. Uses the same rule as the scheduler (getShiftDayCode),
+ * so what the admin sees is what the scheduler matches.
+ */
+export const getShiftSlotInfo = (shift: Shift): ShiftSlotInfo | null => {
+  const code = getShiftDayCode(shift);
+  const slot = code.split('_')[1];
+  if (!slot) return null;
+  const label = (slot.charAt(0).toUpperCase() + slot.slice(1)) as ShiftSlotInfo['label'];
+  return { label, inferred: !shift.shiftSlot };
+};
+
 /**
  * Get the week number for a given date (year + week-of-year, Sunday-based)
  * Used to check if two shifts are in the same week
@@ -100,7 +121,7 @@ export type EligibilityIssue = 'location' | 'day' | 'blackout' | 'not_in_only_da
 
 export const ELIGIBILITY_ISSUE_LABELS: Record<EligibilityIssue, string> = {
   location: 'Location mismatch',
-  day: 'Not a preferred day',
+  day: 'Not a day they chose',
   blackout: 'Blocked date',
   not_in_only_dates: 'Not in their allowed dates',
 };
@@ -154,26 +175,30 @@ export const getEligibilityIssues = (volunteer: Volunteer, shift: Shift): Eligib
 export const canVolunteerWorkShift = (volunteer: Volunteer, shift: Shift): boolean =>
   getEligibilityIssues(volunteer, shift).length === 0;
 
-/** A scheduled assignment that falls on a date the volunteer marked as unavailable. */
+/** A scheduled assignment the volunteer's own preferences rule out. */
 export interface AvailabilityConflict {
   shiftId: string;
   volunteerId: string;
   volunteerName: string;
   date: string;
   location: string;
-  issue: 'blackout' | 'not_in_only_dates';
+  /** Every reason, most serious first (blocked date, allowed dates, day, location) */
+  issues: EligibilityIssue[];
 }
 
+const ISSUE_ORDER: EligibilityIssue[] = ['blackout', 'not_in_only_dates', 'day', 'location'];
+
 /**
- * Find assignments that contradict a volunteer's own date restrictions
- * (blocked dates, or a month where they listed only-dates and this isn't one).
+ * Find assignments the volunteer's own preferences rule out: a blocked date,
+ * a date outside the month's allowed dates, a day (or Tuesday/Friday slot)
+ * they did not choose, or another location.
  *
  * Used to re-check a schedule against CURRENT availability before it is
- * published: a schedule can be generated, kept as a draft and published days
- * later, and volunteers keep editing their dates in between.
- *
- * Weekday/location mismatches are deliberately not reported — the admin can
- * override-add those on purpose. Shifts before `fromDate` are skipped.
+ * published and to list problems on screen: a schedule can be generated, kept
+ * as a draft and published days later while volunteers edit their
+ * preferences, and the admin can add people by hand. Day and location used to
+ * be left out as deliberate overrides, which hid people placed on days they
+ * cannot come. Shifts before `fromDate` are skipped.
  */
 export const findAvailabilityConflicts = (
   assignments: Array<{ shiftId: string; volunteerId: string }>,
@@ -191,20 +216,15 @@ export const findAvailabilityConflicts = (
     if (!volunteer || !shift || shift.date < fromDate) continue;
 
     const issues = getEligibilityIssues(volunteer, shift);
-    const issue = issues.includes('blackout')
-      ? 'blackout'
-      : issues.includes('not_in_only_dates')
-        ? 'not_in_only_dates'
-        : null;
-    if (!issue) continue;
+    if (issues.length === 0) continue;
 
     conflicts.push({
       shiftId,
       volunteerId,
       volunteerName: volunteer.name,
       date: shift.date,
-      location: shift.location,
-      issue,
+      location: shift.location ?? '',
+      issues: ISSUE_ORDER.filter(i => issues.includes(i)),
     });
   }
 

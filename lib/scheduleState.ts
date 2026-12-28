@@ -34,3 +34,26 @@ export const shouldLoadFromDatabase = (params: {
   const monthIds = new Set(params.monthShiftIds);
   return !params.onScreen.some(a => monthIds.has(a.shiftId));
 };
+
+/**
+ * The shifts the admin screen shows for a month: occurrences generated from the
+ * weekly templates, replaced by their stored rows where those exist, plus any
+ * stored shift of the month that no template produced. Without that last part
+ * an unreadable template table left the month empty, every volunteer showed a
+ * capacity of 0 and the published schedule never loaded.
+ */
+export const buildMonthShifts = (generatedWithStored: Shift[], storedShifts: Shift[], year: number, month: number): Shift[] => {
+  const prefix = `${year}-${String(month).padStart(2, '0')}-`;
+  const seen = new Set(generatedWithStored.map(s => s.id));
+  const seenKeys = new Set(generatedWithStored.filter(s => s.recurringShiftId).map(s => `${s.recurringShiftId}-${s.date}`));
+  const extra = storedShifts.filter(s =>
+    s.date.startsWith(prefix) &&
+    !seen.has(s.id) &&
+    !(s.recurringShiftId && seenKeys.has(`${s.recurringShiftId}-${s.date}`))
+  );
+  return [...generatedWithStored, ...extra].sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+};
+
+/** True when stored shifts point at weekly templates but none could be read. */
+export const templatesLookUnreadable = (templateCount: number, storedShifts: Shift[]): boolean =>
+  templateCount === 0 && storedShifts.some(s => !!s.recurringShiftId);

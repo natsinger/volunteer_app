@@ -2,7 +2,7 @@
 
 Living document. Update after every meaningful change.
 
-_Last updated: 2026-12-08_
+_Last updated: 2026-12-28_
 
 ## Current State
 
@@ -23,6 +23,17 @@ _Last updated: 2026-12-08_
 - `npx tsc --noEmit` at the repo root fails on OneDrive cloud-only files in `dist/` and `tmp/`. Use `npx tsc --noEmit -p tmp/tsconfig.check.json`, which covers app sources only.
 
 ## Recent Changes
+
+### 2026-12-28 — Friday not split, wrong-day assignments, capacity "1/0" (branch `ccr-cbd29852-5c42x3`)
+
+Reported by the admin with a screenshot ("Roei Levi · Expert · 1/0"). Live data checked read-only.
+
+- **Root cause found in the database:** `recurring_shifts` and `deleted_shift_occurrences` had row-level security on and **no policies**, so every read from the app returned nothing. The admin screen then built no shifts for the month: every volunteer showed capacity 0, the published schedule never loaded, the Shifts list was empty and new recurring shifts could not be saved. The original migration created these policies; nothing in the repo drops them, and when they disappeared is unknown (after 2026-12-03, when live edits still worked). Fix: `supabase/migrations/20261228000000_restore_recurring_shift_policies.sql`. **Needs applying to the live project.**
+- **Friday and Tuesday slots are correct in the data** (templates and all upcoming shifts tagged opening/closing, morning/evening), but the admin screens never showed them. New `components/admin/ShiftSlotBadge.tsx` labels them in the calendar, shift details and Shifts list (amber "?" when a shift has no tag and the slot is guessed from its start time). Creating a Tuesday or Friday template now requires choosing the slot.
+- **Wrong-day assignments:** 24 of December's 128 assignments break the volunteer's day or location preference; all 24 volunteers saved their profile after being assigned (likely updating days for January). `findAvailabilityConflicts` now reports day, slot and location as well as blocked dates, so the banner, the publish check and each assigned volunteer in the shift details show them.
+- **Capacity:** shown as "1 of 1 shift", and when 0 with the reason (no days chosen, no matching shifts, blocked all dates, no frequency). `explainCapacity` / `formatCapacity` in `lib/capacityUtils.ts`. The month's shifts now include stored shifts no template produced (`buildMonthShifts`), and a red warning appears if the templates cannot be read.
+- **Shifts loading:** the API returns at most 1000 rows and there are 1062 shifts; `services/shiftService.ts` loads every page.
+- Tests: 45 pass (`npm test`); the four new screen tests fail on the old code. Build passes; no new type errors. Not click-tested against the live database.
 
 ### 2026-12-08 — removed volunteers "still there"; Save to History neither saved nor published (branch `ccr-cbd29852-5c42x3`)
 
@@ -124,11 +135,12 @@ components/                                   screens and modals
 contexts/AuthContext.tsx                      Supabase auth session and role
 lib/                                          pure helpers
   availabilityUtils.ts, capacityUtils.ts      eligibility and monthly capacity rules
-  scheduleState.ts                            when the DB may replace the admin's on-screen schedule
+  scheduleState.ts                            month's shifts; when the DB may replace the admin's on-screen schedule
   dateUtils.ts, phoneUtils.ts, mappers.ts     formatting, phone validation, DB row mapping
 services/                                     Supabase calls and the scheduling algorithm
   geminiService.ts                            scheduler
   shiftAssignmentService.ts                   shift_assignments reads/writes, switch history
+  shiftService.ts                             loads every stored shift (paged)
   availabilityConfirmationService.ts          per-month availability confirmations
   eventService.ts, scheduleHistoryService.ts, emailNotificationService.ts
 supabase/functions/                           edge functions (reminders, notifications, invites)

@@ -73,8 +73,8 @@ const deletedRows = ['2026-12-14', '2026-12-21', '2026-12-28'].map((d, i) => ({
 }));
 const both = [{ shiftId: 'sh1', volunteerId: 'v-alice' }, { shiftId: 'sh1', volunteerId: 'v-bob' }];
 
-const Harness: React.FC<{ shifts: Shift[] }> = ({ shifts }) => {
-  const [vols, setVols] = React.useState(volunteers);
+const Harness: React.FC<{ shifts: Shift[]; vols?: Volunteer[] }> = ({ shifts, vols: initialVols = volunteers }) => {
+  const [vols, setVols] = React.useState(initialVols);
   const [s, setS] = React.useState(shifts);
   React.useEffect(() => setS(shifts), [shifts]);
   return <AdminDashboard volunteers={vols} shifts={s} setVolunteers={setVols} setShifts={setS} />;
@@ -255,5 +255,77 @@ describe('draft schedule', () => {
 
     await waitFor(() => expect(alertSpy).toHaveBeenCalledWith(expect.stringMatching(/login has expired/)));
     expect(m.history.saveSchedule).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('availability and Friday slots on the admin screen', () => {
+  // Friday 4 December: one opening and one closing shift at Hatachana
+  const fridayTemplates = [
+    { ...recurringRow, id: 'rsO', title: 'Friday opening', day_of_week: 5, start_time: '09:00', end_time: '12:00', shift_slot: 'opening' },
+    { ...recurringRow, id: 'rsC', title: 'Friday closing', day_of_week: 5, start_time: '11:00', end_time: '14:00', shift_slot: 'closing' },
+  ];
+  const otherFridays = ['2026-12-11', '2026-12-18', '2026-12-25'].flatMap((d, i) => [
+    { id: `dO${i}`, recurring_shift_id: 'rsO', deleted_date: d },
+    { id: `dC${i}`, recurring_shift_id: 'rsC', deleted_date: d },
+  ]);
+  const opening = makeShift('fO', '2026-12-04', { recurringShiftId: 'rsO', title: 'Friday opening', shiftSlot: 'opening' });
+  const closing = makeShift('fC', '2026-12-04', { recurringShiftId: 'rsC', title: 'Friday closing', startTime: '11:00', endTime: '14:00', shiftSlot: 'closing' });
+  // Alice opens on Fridays; she is (wrongly) on the closing shift
+  const openerAlice = { ...alice, preferredDays: ['5_opening'] };
+
+  const setUpFriday = () => {
+    m.supabase.setTable('recurring_shifts', fridayTemplates);
+    m.supabase.setTable('deleted_shift_occurrences', otherFridays);
+    m.supabase.setTable('volunteers', [openerAlice, bob].map(v => ({ ...mapVolunteerToDB(v), id: v.id })));
+    m.assignments.getShiftAssignments.mockResolvedValue([{ id: 'a', status: 'assigned', shiftId: 'fC', volunteerId: 'v-alice' }]);
+  };
+
+  it('labels Friday shifts Opening and Closing in the calendar and the shift details', async () => {
+    setUpFriday();
+    render(<Harness shifts={[opening, closing]} vols={[openerAlice, bob]} />);
+    openAutoSchedule();
+    await screen.findByTestId('schedule-status');
+    const labels = (await screen.findAllByTestId('shift-slot')).map(el => el.textContent);
+    expect(labels).toEqual(expect.arrayContaining(['Opening', 'Closing']));
+
+    fireEvent.click(screen.getByText('11:00'));
+    const heading = screen.getByRole('heading', { name: /Friday closing/ });
+    expect(heading.textContent).toContain('Closing');
+  });
+
+  it('flags a volunteer placed on a Friday slot they did not choose', async () => {
+    setUpFriday();
+    render(<Harness shifts={[opening, closing]} vols={[openerAlice, bob]} />);
+    openAutoSchedule();
+    await screen.findByTestId('schedule-status');
+    expect(document.body.textContent).toMatch(/don't match the volunteer's availability/);
+
+    fireEvent.click(screen.getByText('11:00'));
+    const modal = screen.getByRole('heading', { name: /Friday closing/ }).closest('.fixed') as HTMLElement;
+    expect(within(modal).getByTestId('assigned-issues').textContent).toBe('Not a day they chose');
+  });
+
+  it('still loads shifts and real capacities when the weekly templates cannot be read', async () => {
+    m.supabase.setTable('recurring_shifts', []);
+    m.assignments.getShiftAssignments.mockResolvedValue(both.map((a, i) => ({ id: `a${i}`, status: 'assigned', ...a })));
+    render(<Harness shifts={[shift]} />);
+    openAutoSchedule();
+
+    expect(await screen.findByTestId('templates-unreadable')).toBeTruthy();
+    expect((await screen.findByTestId('schedule-status')).textContent).toMatch(/Published/);
+    const modal = await openShift();
+    expect(within(modal).getAllByText(/1 of 1 shift$/).length).toBe(2);
+  });
+
+  it('refuses a Friday template without Opening or Closing', async () => {
+    render(<Harness shifts={[shift]} />);
+    fireEvent.click(screen.getAllByText('Shifts')[0]);
+    fireEvent.change(screen.getByPlaceholderText('e.g., Monday Morning Shift'), { target: { value: 'Friday shift' } });
+    const daySelect = screen.getByDisplayValue('Monday');
+    fireEvent.change(daySelect, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Recurring Shift' }));
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith(expect.stringMatching(/Opening or the Closing/)));
+    expect(m.supabase.calls.some(c => c.table === 'recurring_shifts' && c.ops.includes('insert'))).toBe(false);
   });
 });

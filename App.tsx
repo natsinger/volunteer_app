@@ -8,7 +8,8 @@ import PasswordSetup from './components/PasswordSetup';
 import ApprovalPending from './components/ApprovalPending';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { supabase } from './lib/supabase';
-import { mapVolunteerFromDB, mapShiftFromDB, mapVolunteerToDB, mapShiftToDB } from './lib/mappers';
+import { mapVolunteerFromDB, mapVolunteerToDB } from './lib/mappers';
+import { loadAllShifts } from './services/shiftService';
 import { LogOut } from 'lucide-react';
 
 const AppContent: React.FC = () => {
@@ -61,26 +62,9 @@ const AppContent: React.FC = () => {
         setVolunteers((volunteersData || []).map(mapVolunteerFromDB));
       }
 
-      // Load shifts
-      console.log('[App.tsx] Loading shifts for userRole:', userRole);
-      const { data: shiftsData, error: shiftsError } = await supabase
-        .from('shifts')
-        .select('*')
-        .order('date', { ascending: true });
-
-      console.log('[App.tsx] Shifts query result:', {
-        data: shiftsData,
-        error: shiftsError,
-        count: shiftsData?.length || 0
-      });
-
-      if (shiftsError) {
-        console.error('[App.tsx] Error loading shifts:', shiftsError);
-        throw shiftsError;
-      }
-
-      const mappedShifts = (shiftsData || []).map(mapShiftFromDB);
-      console.log('[App.tsx] Mapped shifts:', mappedShifts.length, 'shifts');
+      // Load shifts (all pages: the API returns at most 1000 rows per request)
+      const mappedShifts = await loadAllShifts();
+      console.log('[App.tsx] Loaded', mappedShifts.length, 'shifts');
       setShifts(mappedShifts);
 
       setDataLoading(false);
