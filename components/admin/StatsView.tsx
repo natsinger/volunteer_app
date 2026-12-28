@@ -7,7 +7,7 @@
 import React from 'react';
 import { Search, ChevronRight } from 'lucide-react';
 import { Volunteer, Shift } from '../../types';
-import { getEffectiveCapacity, isMonthFullyBlocked } from '../../lib/capacityUtils';
+import { explainCapacity, isMonthFullyBlocked, ZERO_CAPACITY_REASON_LABELS } from '../../lib/capacityUtils';
 import { ADMIN_DAY_OPTIONS } from '../../constants';
 
 interface StatsViewProps {
@@ -33,7 +33,8 @@ const StatsView: React.FC<StatsViewProps> = ({
   const stats = volunteers.map(vol => {
     // Effective capacity: frequency ceiling bounded by the weeks this volunteer
     // is actually eligible for this month (blackouts, only-dates, preferences)
-    const capacity = getEffectiveCapacity(vol, monthShifts);
+    const capacityInfo = explainCapacity(vol, monthShifts);
+    const capacity = capacityInfo.capacity;
     const monthBlocked = isMonthFullyBlocked(vol, monthShifts);
 
     const volunteerAssignments = generatedAssignments.filter(a => {
@@ -51,6 +52,7 @@ const StatsView: React.FC<StatsViewProps> = ({
     return {
       ...vol,
       capacity,
+      capacityInfo,
       monthBlocked,
       assignedCount,
       percentage,
@@ -147,7 +149,8 @@ const StatsView: React.FC<StatsViewProps> = ({
                         className={`text-xs font-medium ${vol.assignedCount > 0 ? 'text-amber-700' : 'text-slate-400'}`}
                         title="None of this month's shifts match this volunteer's days, location or dates"
                       >
-                        {vol.assignedCount > 0 ? 'Assigned outside their availability' : 'No matching shifts this month'}
+                        {vol.assignedCount > 0 ? 'Assigned outside their availability: ' : 'Can take 0: '}
+                        {ZERO_CAPACITY_REASON_LABELS[vol.capacityInfo.reason ?? 'no_matching_shifts']}
                       </span>
                     ) : (
                     <div className="flex items-center gap-3">

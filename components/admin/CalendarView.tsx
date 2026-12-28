@@ -4,6 +4,7 @@
 // do NOT move it back inside another component's render body (inputs lose focus on re-render).
 import React from 'react';
 import { Volunteer, Shift, Event } from '../../types';
+import ShiftSlotBadge from './ShiftSlotBadge';
 
 interface CalendarViewProps {
   targetYear: number;
@@ -169,6 +170,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({
                              <span className={`font-bold ${textClass}`}>
                                {s.startTime.slice(0, 5)}
                              </span>
+                             <ShiftSlotBadge shift={s} />
                            </div>
                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
                              count < 2 ? 'bg-red-100 text-red-700' :

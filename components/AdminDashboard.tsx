@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { Volunteer, Shift, RecurringShift, DeletedShiftOccurrence, SavedSchedule, SavedScheduleAssignment, ShiftSwitchRequest, Event, EventAttendance } from '../types';
 import { generateScheduleAI, canVolunteerWorkShift, generateMultipleScheduleOptions } from '../services/geminiService';
-import { getEffectiveCapacity, isMonthFullyBlocked } from '../lib/capacityUtils';
+import { getEffectiveCapacity, isMonthFullyBlocked, explainCapacity, formatCapacity } from '../lib/capacityUtils';
 import { getEligibilityIssues, ELIGIBILITY_ISSUE_LABELS, findAvailabilityConflicts } from '../lib/availabilityUtils';
 import { getTodayStr, addDatesToList } from '../lib/dateUtils';
 import { ADMIN_DAY_OPTIONS } from '../constants';
@@ -20,7 +20,8 @@ import { generateShiftInstances, mergeShifts, getMonthRange, getDayName } from '
 import { generateShiftsForNextMonths } from '../lib/shiftGenerator';
 import { saveSchedule, updateSchedule, loadSavedSchedules, loadScheduleAssignments, deleteSchedule, getLatestScheduleForMonth, unpublishPreviousSchedules } from '../services/scheduleHistoryService';
 import { applyScheduleAssignments, getShiftAssignments, addVolunteerToShift as dbAddVolunteerToShift, removeVolunteerFromShift as dbRemoveVolunteerFromShift, clearMonthAssignments, getPendingSwitchRequests, getAllSwitchRequests, hasActiveSession } from '../services/shiftAssignmentService';
-import { getMonthShiftIds, shouldLoadFromDatabase } from '../lib/scheduleState';
+import { getMonthShiftIds, shouldLoadFromDatabase, buildMonthShifts, templatesLookUnreadable } from '../lib/scheduleState';
+import ShiftSlotBadge from './admin/ShiftSlotBadge';
 import { getPendingUsers, approveUserAsAdmin, approveUserAsVolunteer, rejectPendingUser, PendingUser } from '../services/userApprovalService';
 import { sendPreferenceReminders } from '../services/reminderService';
 import { getConfirmationsForMonth, AvailabilityConfirmation } from '../services/availabilityConfirmationService';
@@ -132,7 +133,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const { start, end } = getMonthRange(targetYear, targetMonth - 1);
     const generatedShifts = generateShiftInstances(recurringShifts, deletedOccurrences, start, end);
     const merged = mergeShifts(generatedShifts, shifts);
-    setDisplayedShifts(merged);
+    setDisplayedShifts(buildMonthShifts(merged, shifts, targetYear, targetMonth));
   }, [recurringShifts, deletedOccurrences, shifts, targetMonth, targetYear]);
 
   // Load existing assignments from database when month changes
@@ -412,6 +413,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleAddRecurringShift = async () => {
     if (!newRecurringShift.title || newRecurringShift.dayOfWeek === undefined) return;
+    if ((newRecurringShift.dayOfWeek === 2 || newRecurringShift.dayOfWeek === 5) && !newRecurringShift.shiftSlot) {
+      alert(newRecurringShift.dayOfWeek === 5
+        ? 'Choose whether this Friday shift is the Opening or the Closing shift. Volunteers pick one of the two, and the scheduler matches them by it.'
+        : 'Choose whether this Tuesday shift is the Morning or the Evening shift. Volunteers pick one of the two, and the scheduler matches them by it.');
+      return;
+    }
 
     try {
       const dayOfWeek = newRecurringShift.dayOfWeek as 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -882,13 +889,13 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     // Never silently publish someone onto a date they blocked
     const conflicts = findAvailabilityConflicts(assignmentsToApply, freshVolunteers, shifts, getTodayStr());
     if (conflicts.length > 0) {
-      const shown = conflicts.slice(0, 15).map(c => `• ${c.date}  ${c.volunteerName} (${c.location})`).join('\n');
+      const shown = conflicts.slice(0, 15).map(c => `• ${c.date}  ${c.volunteerName} (${c.location}): ${c.issues.map(i => ELIGIBILITY_ISSUE_LABELS[i]).join(', ')}`).join('\n');
       const more = conflicts.length > 15 ? `\n…and ${conflicts.length - 15} more` : '';
       const list = `${shown}${more}`;
-      if (confirm(`${conflicts.length} assignment(s) are on a date the volunteer marked as unavailable:\n\n${list}\n\nOK = remove these assignments and publish the rest (the shifts will have an open spot).\nCancel = keep them (you will be asked again before anything is published).`)) {
+      if (confirm(`${conflicts.length} assignment(s) don't match the volunteer's availability:\n\n${list}\n\nOK = remove these assignments and publish the rest (the shifts will have an open spot).\nCancel = keep them (you will be asked again before anything is published).`)) {
         const conflictKeys = new Set(conflicts.map(c => `${c.shiftId}|${c.volunteerId}`));
         assignmentsToApply = assignmentsToApply.filter(a => !conflictKeys.has(`${a.shiftId}|${a.volunteerId}`));
-      } else if (!confirm(`Publish anyway, with these ${conflicts.length} volunteer(s) assigned on dates they blocked?\n\nOK = publish as is.\nCancel = go back without publishing.`)) {
+      } else if (!confirm(`Publish anyway, with these ${conflicts.length} volunteer(s) assigned outside their availability?\n\nOK = publish as is.\nCancel = go back without publishing.`)) {
         return;
       }
     }
@@ -1342,6 +1349,14 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const targetMonthStr = `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
     return getEffectiveCapacity(vol, displayedShifts.filter(s => s.date.startsWith(targetMonthStr)));
   };
+  // Capacity plus, when it is 0, why — shown next to every volunteer
+  const getMonthCapacityInfo = (vol: Volunteer) => {
+    const targetMonthStr = `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
+    return explainCapacity(vol, displayedShifts.filter(s => s.date.startsWith(targetMonthStr)));
+  };
+  // Weekly templates unreadable (e.g. database access rules missing): shifts
+  // and capacities on this screen would be wrong, so say so loudly
+  const templatesUnreadable = templatesLookUnreadable(recurringShifts.length, shifts);
 
   // True when the volunteer's own blocked/allowed dates leave zero eligible
   // shifts in the target month (an otherwise-workable month)
@@ -1623,6 +1638,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {activeTab === 'shifts' && (
           <div className="max-w-6xl mx-auto animate-fade-in flex gap-6">
             <div className="flex-1">
+            {templatesUnreadable && (
+              <div className="mb-4 bg-red-50 border border-red-300 rounded-xl p-3 text-sm text-red-800">
+                <div className="font-semibold flex items-center gap-2"><AlertTriangle size={16} className="shrink-0" /> The weekly shift templates could not be read from the database.</div>
+                Shifts shown here come only from stored shifts. New recurring shifts cannot be saved until the database access rules are restored.
+              </div>
+            )}
               <div className="flex items-center justify-between mb-4">
                 <h2 className="text-lg font-semibold text-slate-900">Upcoming Shifts (This Week)</h2>
                 <div className="text-sm text-slate-500">
@@ -1645,6 +1666,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <div>
                           <div className="flex items-center gap-3 mb-1">
                             <h3 className="font-semibold text-slate-900">{shift.title}</h3>
+                            <ShiftSlotBadge shift={shift} className="text-xs px-2 py-0.5" />
                             <span className={`px-2 py-0.5 rounded text-xs font-medium ${
                               shift.status === 'Open' ? 'bg-blue-50 text-blue-700' : 'bg-green-50 text-green-700'
                             }`}>
@@ -1736,7 +1758,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           shiftSlot: (e.target.value || null) as RecurringShift['shiftSlot'],
                         })}
                       >
-                        <option value="">— (use start time to guess)</option>
+                        <option value="">— choose —</option>
                         {newRecurringShift.dayOfWeek === 5 && (
                           <>
                             <option value="opening">Opening (Friday)</option>
@@ -1799,6 +1821,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* Auto-Schedule Tab */}
         {activeTab === 'auto' && (
           <div className="max-w-7xl mx-auto animate-fade-in text-center pt-2">
+            {templatesUnreadable && (
+              <div data-testid="templates-unreadable" className="mb-4 bg-red-50 border border-red-300 rounded-xl p-3 text-left text-sm text-red-800">
+                <div className="font-semibold flex items-center gap-2"><AlertTriangle size={16} className="shrink-0" /> The weekly shift templates could not be read from the database.</div>
+                Shift counts, capacities and the Shifts list on this screen may be incomplete. This usually means the database access rules for the templates are missing. Please contact whoever maintains the app before generating a schedule.
+              </div>
+            )}
 
             {/* Restored-draft notice */}
             {restoredDraftAt && (
@@ -1824,19 +1852,19 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             )}
 
-            {/* Assignments on dates the volunteer blocked */}
+            {/* Assignments the volunteer's own preferences rule out */}
             {scheduleResultView !== 'none' && availabilityConflicts.length > 0 && (
               <div className="mb-4 bg-red-50 border border-red-200 rounded-xl p-3 text-left">
                 <div className="flex items-center gap-2 text-sm font-semibold text-red-800 mb-2">
                   <AlertTriangle size={16} className="shrink-0" />
-                  {availabilityConflicts.length} upcoming assignment(s) are on a date the volunteer marked as unavailable
+                  {availabilityConflicts.length} upcoming assignment(s) don't match the volunteer's availability
                 </div>
                 <ul className="space-y-1">
                   {availabilityConflicts.map(c => (
                     <li key={`${c.shiftId}|${c.volunteerId}`} className="flex items-center justify-between gap-3 text-sm text-red-900">
                       <span>
                         {c.date} · {c.volunteerName} · {c.location}
-                        {c.issue === 'not_in_only_dates' && ' (not one of their allowed dates)'}
+                        <span className="font-semibold"> — {c.issues.map(i => ELIGIBILITY_ISSUE_LABELS[i]).join(', ')}</span>
                       </span>
                       <button
                         onClick={() => {
@@ -2378,7 +2406,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
 
             <div className="mb-6">
-               <h2 className="text-xl font-bold text-slate-900">{selectedShiftForDetails.title}</h2>
+               <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+                 {selectedShiftForDetails.title}
+                 <ShiftSlotBadge shift={selectedShiftForDetails} className="text-xs px-2 py-0.5" />
+               </h2>
                <div className="flex items-center gap-4 text-slate-500 mt-2">
                  <span className="flex items-center gap-1"><Calendar size={16} /> {selectedShiftForDetails.date}</span>
                  <span className="flex items-center gap-1"><Clock size={16} /> {selectedShiftForDetails.startTime} - {selectedShiftForDetails.endTime}</span>
@@ -2417,10 +2448,18 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                          const s = shifts.find(sh => sh.id === a.shiftId);
                                          return s && s.date.startsWith(targetMonthStr) && a.volunteerId === vol.id;
                                        }).length;
-                                       const capacity = getMonthEffectiveCapacity(vol);
-                                       return `${assignedCount}/${capacity}`;
+                                       return formatCapacity(assignedCount, getMonthCapacityInfo(vol));
                                      })()}
                                    </div>
+                                   {(() => {
+                                     // Placed on a day, slot or location they did not choose?
+                                     const issues = getEligibilityIssues(vol, selectedShiftForDetails);
+                                     return issues.length > 0 ? (
+                                       <div data-testid="assigned-issues" className="text-xs font-semibold text-red-600">
+                                         {issues.map(i => ELIGIBILITY_ISSUE_LABELS[i]).join(' · ')}
+                                       </div>
+                                     ) : null;
+                                   })()}
                                  </div>
                                </div>
                                <button
@@ -2515,13 +2554,14 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                      );
 
                      const decorate = (vol: Volunteer) => {
-                       const capacity = getMonthEffectiveCapacity(vol);
+                       const capacityInfo = getMonthCapacityInfo(vol);
+                       const capacity = capacityInfo.capacity;
                        const assignedCount = generatedAssignments.filter(a => {
                          const shift = shifts.find(s => s.id === a.shiftId);
                          return shift && shift.date.startsWith(targetMonthStr) && a.volunteerId === vol.id;
                        }).length;
                        const utilization = capacity > 0 ? (assignedCount / capacity) * 100 : 0;
-                       return { ...vol, capacity, assignedCount, utilization };
+                       return { ...vol, capacity, capacityInfo, assignedCount, utilization };
                      };
 
                      const assignedDatesLine = (volId: string) => {
@@ -2611,9 +2651,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                  <div className="flex-1">
                                    <span className="font-medium text-slate-900 text-sm">{vol.name}</span>
                                    <div className="text-xs text-slate-500">
-                                     {vol.capacity > 0
-                                       ? `${vol.assignedCount}/${vol.capacity} (${Math.round(vol.utilization)}%)`
-                                       : `${vol.assignedCount} assigned · no matching shifts this month`}
+                                     {formatCapacity(vol.assignedCount, vol.capacityInfo)}
                                    </div>
                                  </div>
                                </div>
@@ -2657,9 +2695,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                        <div className="flex-1">
                                          <span className="font-medium text-slate-900 text-sm">{vol.name}</span>
                                          <div className="text-xs text-slate-500">
-                                           {vol.capacity > 0
-                                       ? `${vol.assignedCount}/${vol.capacity} (${Math.round(vol.utilization)}%)`
-                                       : `${vol.assignedCount} assigned · no matching shifts this month`}
+                                           {formatCapacity(vol.assignedCount, vol.capacityInfo)}
                                          </div>
                                        </div>
                                      </div>
